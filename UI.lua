@@ -405,7 +405,7 @@ local function sectionHeader(parent, label, yOff, tint)
 
     local note = text(banner, "GameFontDisableSmall", "RIGHT")
     note:SetPoint("RIGHT", -8, 0)
-    return h, note
+    return h, note, banner
 end
 
 --------------------------------------------------------------------------
@@ -463,6 +463,13 @@ local function makeTab(index, label, x, width)
         if on then underline:Show() else underline:Hide() end
         fs:SetText((on and GOLD or GREY) .. label .. R)
     end
+    -- The set tab names the set, which depends on the class and on what
+    -- the player picked, so its label cannot be settled at build time.
+    b.setLabel = function(t)
+        label = t
+        fs:SetText(((activeTab == index) and GOLD or GREY) .. label .. R)
+    end
+
     b:SetScript("OnClick", function() selectTab(index) end)
     b:SetScript("OnEnter", function()
         if activeTab ~= index then solid(back, CARD_UP) end
@@ -476,7 +483,7 @@ end
 -- Three across the full width, with a hair of air between them.
 local TAB_W = math.floor((W - 20 - 8) / 3)
 tabs[1] = makeTab(1, "Tracker",    10, TAB_W)
-tabs[2] = makeTab(2, "Satin Set",  10 + TAB_W + 4, TAB_W)
+tabs[2] = makeTab(2, "Set",        10 + TAB_W + 4, TAB_W)
 tabs[3] = makeTab(3, "Reputation", 10 + (TAB_W + 4) * 2, TAB_W)
 
 --------------------------------------------------------------------------
@@ -627,7 +634,84 @@ local setProgress = progressBar(setPage, -6, 16, ACCENT)
 local setLine = text(setPage, "GameFontHighlightSmall")
 setLine:SetPoint("TOPLEFT", 14, -28)
 
-sectionHeader(setPage, "PREMIER SATIN", -52)
+local setHeader, _setNote, setBanner = sectionHeader(setPage, "PREMIER SATIN", -52)
+
+-- Forever offers most classes more than one set at the same price, and a
+-- druid or shaman picks between three. The chooser sits in the banner and
+-- only appears when there is in fact a choice, so a warlock sees nothing.
+local setChoice = {}
+for i = 1, 3 do
+    local b = CreateFrame("Button", nil, setBanner)
+    b:SetFrameLevel(setBanner:GetFrameLevel() + 2)
+    setSize(b, 62, 14)
+    b:SetPoint("RIGHT", -6, 0)
+    local back = bg(b, CARD)
+    border(b, { EDGE[1], EDGE[2], EDGE[3], 0.4 })
+    local fs = text(b, "GameFontHighlightSmall", "CENTER")
+    fs:SetAllPoints(b)
+    b.back, b.label = back, fs
+    b:Hide()
+    b:SetScript("OnClick", function(self)
+        local def = NS.SetsForPlayer()[self.setIndex or 0]
+        if def and NS.ApplySet and NS.ApplySet(def) then
+            local db = NS.EnsureDB and NS.EnsureDB()
+            if db then db.setName = def.name end
+            if NS.Refresh then NS.Refresh() end
+        end
+    end)
+    setChoice[i] = b
+end
+
+-- The saved choice can only be restored once the per-character store has
+-- loaded, which is after this file runs.
+local setRestored = false
+
+local function refreshSetChrome()
+    local list = (NS.SetsForPlayer and NS.SetsForPlayer()) or {}
+
+    if not setRestored then
+        local db = NS.EnsureDB and NS.EnsureDB()
+        if db and db.setName then
+            for _, def in ipairs(list) do
+                if def.name == db.setName then NS.ApplySet(def) end
+            end
+        end
+        setRestored = true
+    end
+
+    -- The faction is not known while the files load, so the set picked then
+    -- can belong to the other side. Put that right once it is known.
+    local cur = NS.CURRENT_SET
+    local mine = false
+    for _, def in ipairs(list) do
+        if def == cur then mine = true end
+    end
+    if (not mine) and list[1] then
+        NS.ApplySet(list[1])
+        cur = NS.CURRENT_SET
+    end
+
+    setHeader:SetText(PURPLE .. "PREMIER " .. string.upper(cur and cur.name or "SET") .. R)
+    if tabs[2] and tabs[2].setLabel then
+        tabs[2].setLabel((cur and cur.name or "Armour") .. " Set")
+    end
+
+    local n = #list
+    for i, b in ipairs(setChoice) do
+        local def = list[i]
+        if def and n > 1 then
+            b.setIndex = i
+            b:ClearAllPoints()
+            b:SetPoint("RIGHT", setBanner, "RIGHT", -6 - (n - i) * 65, 0)
+            local on = (def == cur)
+            b.label:SetText((on and GOLD or GREY) .. def.name .. R)
+            solid(b.back, on and TITLE or CARD)
+            b:Show()
+        else
+            b:Hide()
+        end
+    end
+end
 
 -- One cell shared by both grids: an icon, a slot name and a cost.
 local function gridCell(parent, index, yTop)
@@ -681,7 +765,8 @@ for i, p in ipairs(NS.SET) do
         if link then
             pcall(GameTooltip.SetHyperlink, GameTooltip, link)
         else
-            GameTooltip:AddLine(p.name)
+            -- The client may not have cached the item's name yet.
+            GameTooltip:AddLine(p.name or p.label or p.slot)
             GameTooltip:AddDoubleLine("Slot", p.slot, 0.88, 0.80, 0.60, 1, 1, 1)
             GameTooltip:AddDoubleLine("Honor", comma(p.honor), 0.88, 0.80, 0.60, 1, 1, 1)
             local short = NS.BG_BY_KEY[p.mk] and NS.BG_BY_KEY[p.mk].short or p.mk
@@ -906,6 +991,11 @@ end
 local function refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
                           marks, markArt, pieceArt)
     marks, markArt, pieceArt = marks or {}, markArt or {}, pieceArt or {}
+
+    -- Which set is on show, and what the client calls each of its pieces.
+    refreshSetChrome()
+    if NS.ResolveNames then NS.ResolveNames() end
+
     local vend = (NS.GetVendorArt and NS.GetVendorArt()) or {}
     vend.piece, vend.seal, vend.mark = vend.piece or {}, vend.seal or {}, vend.mark or {}
     local honorArt = NS.HonorIcon and NS.HonorIcon() or nil

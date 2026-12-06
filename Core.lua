@@ -480,6 +480,9 @@ NS.populatePvPWindow = populatePvPWindow
 -- OnShow and the slash commands - and they pass true. Everything that merely
 -- wants to display a number reads what has already been found, or falls back
 -- to the cached figure, which is what it would show anyway.
+-- The panel saves which set the player chose, so it needs the store too.
+NS.EnsureDB = ensureDB
+
 local lastHunt = 0
 local function ensureRankStrings(allowHunt)
     if rankFS and totalFS then return end
