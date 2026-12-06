@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: Satin Tracker
+## Notes: Rank Points and Honor earned per battleground, with progress toward the Premier Satin set.
+## Author: Jamoo
+## Version: 1.0.0
+## SavedVariablesPerCharacter: SatinTrackerCharDB
+
+Data.lua
+Core.lua
+UI.lua
+Bar.lua
+Minimap.lua

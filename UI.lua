@@ -1,0 +1,1257 @@
+local ADDON, NS = ...
+
+local comma = NS.comma
+
+--------------------------------------------------------------------------
+-- Palette and small helpers that work whichever widget API this client has
+--------------------------------------------------------------------------
+local PURPLE = "|cffe8c87a"   -- headings, kept under its old name
+local GREEN  = "|cff8fd47e"
+local RED    = "|cffe08a7a"
+local GOLD   = "|cffecc06a"
+local GREY   = "|cff9b8f7a"
+local WHITE  = "|cfff2e6cc"
+local EPIC   = "|cffa335ee"
+local R      = "|r"
+
+-- Surfaces, darkest first. One place to change the whole window's tone.
+local PANEL   = { 0.065, 0.054, 0.042, 0.97 }
+local TITLE   = { 0.145, 0.112, 0.064, 1 }
+local BANNER  = { 0.125, 0.098, 0.058, 1 }
+local CARD    = { 0.098, 0.080, 0.054, 1 }
+local CARD_UP = { 0.165, 0.132, 0.080, 1 }   -- the same card, under the cursor
+local EDGE    = { 0.42,  0.33,  0.18,  1 }
+local TROUGH  = { 0.105, 0.085, 0.052, 1 }
+
+local ACCENT  = { 0.86, 0.67, 0.30 }   -- rank, and the set bar
+local ACCENT2 = { 0.62, 0.44, 0.20 }   -- the season bar
+local PURPLEB = { 0.56, 0.31, 0.78 }   -- the epic upgrades
+
+-- Geometry. The window is a fixed width; its height follows whichever page
+-- is on show, which is the point of splitting it into pages at all.
+local W        = 460
+local PAGE_TOP = -188
+local FOOT     = 26
+
+-- The engraved serif the game uses for quest and zone titles. Guarded: if
+-- the client cannot load it the font string keeps whatever its template gave.
+local function serif(fs, size)
+    pcall(fs.SetFont, fs, "Fonts\\MORPHEUS.TTF", size, "")
+    return fs
+end
+
+local function setSize(frame, w, h)
+    if frame.SetSize then frame:SetSize(w, h) else frame:SetWidth(w) frame:SetHeight(h) end
+end
+
+local function solid(tex, c)
+    if tex.SetColorTexture then tex:SetColorTexture(c[1], c[2], c[3], c[4] or 1)
+    else tex:SetTexture(c[1], c[2], c[3], c[4] or 1) end
+end
+
+local function bg(parent, c, layer)
+    local t = parent:CreateTexture(nil, layer or "BACKGROUND")
+    t:SetAllPoints(parent)
+    solid(t, c)
+    return t
+end
+
+-- A one-pixel border drawn as four thin textures, so no backdrop API is needed.
+local function border(parent, c, inset)
+    inset = inset or 0
+    local e = {}
+    for i = 1, 4 do
+        e[i] = parent:CreateTexture(nil, "BORDER")
+        solid(e[i], c)
+    end
+    e[1]:SetPoint("TOPLEFT", inset, -inset)
+    e[1]:SetPoint("TOPRIGHT", -inset, -inset)
+    e[1]:SetHeight(1)
+    e[2]:SetPoint("BOTTOMLEFT", inset, inset)
+    e[2]:SetPoint("BOTTOMRIGHT", -inset, inset)
+    e[2]:SetHeight(1)
+    e[3]:SetPoint("TOPLEFT", inset, -inset)
+    e[3]:SetPoint("BOTTOMLEFT", inset, inset)
+    e[3]:SetWidth(1)
+    e[4]:SetPoint("TOPRIGHT", -inset, -inset)
+    e[4]:SetPoint("BOTTOMRIGHT", -inset, inset)
+    e[4]:SetWidth(1)
+    return e
+end
+
+local function text(parent, template, justify)
+    local fs = parent:CreateFontString(nil, "ARTWORK", template or "GameFontHighlightSmall")
+    fs:SetJustifyH(justify or "LEFT")
+    return fs
+end
+
+-- Text that sits over a coloured fill needs a shadow to stay readable.
+local function shadowed(fs)
+    if fs.SetShadowColor then
+        fs:SetShadowColor(0, 0, 0, 0.9)
+        fs:SetShadowOffset(1, -1)
+    end
+    return fs
+end
+
+-- An icon with a thin frame, the way the game draws them in bag slots.
+-- Deliberately unanchored: the caller places it, so no holder ever ends up
+-- with two conflicting points on it.
+local function framedIcon(parent, size)
+    local holder = CreateFrame("Frame", nil, parent)
+    setSize(holder, size, size)
+    bg(holder, { 0, 0, 0, 0.6 })
+    border(holder, { EDGE[1], EDGE[2], EDGE[3], 0.55 })
+    local tex = holder:CreateTexture(nil, "ARTWORK")
+    tex:SetPoint("TOPLEFT", 1, -1)
+    tex:SetPoint("BOTTOMRIGHT", -1, 1)
+    -- Icons carry their own border in the image; this crop removes it.
+    tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    return holder, tex
+end
+
+-- One place for "what picture goes here". Anything not yet earned is drawn
+-- in grey rather than swapped for a different image: an empty slot
+-- silhouette reads as another item altogether, which is misleading. When
+-- there is genuinely no art to show, an honest question mark says so.
+local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
+
+local function paint(tex, art, earned)
+    if art then
+        tex:SetTexture(art)
+        tex:SetAlpha(earned and 1 or 0.75)
+        pcall(tex.SetDesaturated, tex, not earned)
+    else
+        tex:SetTexture(QUESTION)
+        tex:SetAlpha(0.4)
+        pcall(tex.SetDesaturated, tex, true)
+    end
+end
+
+-- A battleground's token, in order of how much it can be trusted: one in
+-- the bags, then the client's own art for the item, then whatever a vendor
+-- taught us, then the path this one is known to use.
+local function tokenArt(def, live, vend)
+    if live then return live end
+    if not def then return nil end
+    if def.markId and NS.ItemIcon then
+        local got = NS.ItemIcon(def.markId)
+        if got then return got end
+    end
+    return (vend and vend.mark and vend.mark[def.key]) or def.markArt
+end
+
+local function ago(when)
+    if not when then return "" end
+    local secs = time() - when
+    if secs < 90 then return "just now" end
+    local mins = math.floor(secs / 60)
+    if mins < 60 then return mins .. " min ago" end
+    local hrs = math.floor(mins / 60)
+    if hrs < 24 then return hrs .. (hrs == 1 and " hour ago" or " hours ago") end
+    local days = math.floor(hrs / 24)
+    return days .. (days == 1 and " day ago" or " days ago")
+end
+
+-- Column positions, as offsets from the page's right edge.
+local COL_HONOR, COL_RANK, COL_RUNS = -14, -104, -184
+
+-- Two columns of cells, for the grids of marks, pieces and seals.
+local COL_X = { 14, 236 }
+local CELL_W = 210
+
+--------------------------------------------------------------------------
+-- The window
+--------------------------------------------------------------------------
+local f = CreateFrame("Frame", "SatinTrackerFrame", UIParent)
+setSize(f, W, 486)
+f:SetPoint("CENTER")
+f:SetMovable(true)
+f:EnableMouse(true)
+f:RegisterForDrag("LeftButton")
+f:SetClampedToScreen(true)
+f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+f:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+    local db = NS.ensureDB()
+    -- Kept as a top left corner rather than whatever point the drag left
+    -- behind, so that a taller or shorter page grows downwards and the title
+    -- bar stays exactly where it was put.
+    local left, top = self:GetLeft(), self:GetTop()
+    if left and top then
+        db.ui.pos = { point = "TOPLEFT", rel = "BOTTOMLEFT", x = left, y = top }
+    end
+end)
+f:Hide()
+
+bg(f, PANEL)
+
+-- A faint stone grain over the flat fill, so the panel has a surface rather
+-- than being a block of colour. Harmless if the texture is ever missing.
+local grain = f:CreateTexture(nil, "BACKGROUND", nil, 1)
+grain:SetAllPoints(f)
+pcall(grain.SetTexture, grain, "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+    "REPEAT", "REPEAT")
+pcall(grain.SetHorizTile, grain, true)
+pcall(grain.SetVertTile, grain, true)
+grain:SetAlpha(0.30)
+
+-- Two rules rather than one: a dark outer line and a gold inner one gives
+-- the edge depth without any corner artwork to stretch.
+border(f, { 0.03, 0.025, 0.018, 1 }, 0)
+border(f, EDGE, 2)
+
+-- Corner pips, which read as the tooling on a carved frame.
+for _, corner in ipairs({ "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT" }) do
+    local pip = f:CreateTexture(nil, "OVERLAY")
+    solid(pip, { ACCENT[1], ACCENT[2], ACCENT[3], 0.85 })
+    setSize(pip, 7, 7)
+    pip:SetPoint(corner, corner:find("LEFT") and 2 or -2,
+        corner:find("TOP") and -2 or 2)
+end
+
+-- title bar
+local title = CreateFrame("Frame", nil, f)
+title:SetPoint("TOPLEFT", 3, -3)
+title:SetPoint("TOPRIGHT", -3, -3)
+setSize(title, 1, 28)
+bg(title, TITLE)
+
+local accentLine = f:CreateTexture(nil, "ARTWORK")
+solid(accentLine, { ACCENT[1], ACCENT[2], ACCENT[3], 0.8 })
+accentLine:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, 0)
+accentLine:SetPoint("TOPRIGHT", title, "BOTTOMRIGHT", 0, 0)
+accentLine:SetHeight(2)
+
+local crestHolder, crest = framedIcon(title, 20)
+crestHolder:SetPoint("LEFT", 6, 0)
+crest:SetTexture("Interface\\Icons\\Spell_Holy_SealOfWisdom")
+
+local titleText = serif(text(title, "GameFontNormal"), 17)
+titleText:SetPoint("LEFT", 32, 0)
+titleText:SetText(GOLD .. "Satin Tracker" .. R)
+
+local close = CreateFrame("Button", nil, title)
+setSize(close, 22, 22)
+close:SetPoint("RIGHT", -5, 0)
+local closeText = text(close, "GameFontNormal", "CENTER")
+closeText:SetAllPoints(close)
+closeText:SetText(GREY .. "x" .. R)
+close:SetScript("OnClick", function() f:Hide() end)
+close:SetScript("OnEnter", function() closeText:SetText(WHITE .. "x" .. R) end)
+close:SetScript("OnLeave", function() closeText:SetText(GREY .. "x" .. R) end)
+
+--------------------------------------------------------------------------
+-- The rank band.  Where you stand on the left, where you are headed on the
+-- right, each with its own insignia, and underneath them the honor you hold
+-- and what the next rank will open up.  This sits above the tabs, so it is
+-- in sight whichever page is on show.
+--------------------------------------------------------------------------
+
+-- The band shows one rank's worth of rewards; the rest of the track lives
+-- here, on either insignia, with everything already earned ticked off.
+local function showLadder(self)
+    local db = NS.ensureDB()
+    local level = db.rank and db.rank.level
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:AddLine("Rank rewards")
+    for i = 1, 14 do
+        local names = table.concat(NS.RankRewards(i), ", ")
+        if names ~= "" then
+            local title = i .. "   " .. (NS.RankName(i) or "")
+            if level and i <= level then
+                GameTooltip:AddDoubleLine(title, names,
+                    0.56, 0.83, 0.49, 0.56, 0.83, 0.49)
+            else
+                GameTooltip:AddDoubleLine(title, names,
+                    0.88, 0.80, 0.60, 1, 1, 1)
+            end
+        end
+    end
+    GameTooltip:AddLine("Bought at the Hall of Legends in Orgrimmar",
+        0.6, 0.58, 0.52, true)
+    GameTooltip:Show()
+end
+
+-- The badges are insignia rather than item icons: no frame round them, and
+-- no crop, since the art carries its own shape. Each sits in a small frame
+-- of its own only so that it can be hovered.
+local function rankBadge(point, xOff)
+    local holder = CreateFrame("Frame", nil, f)
+    setSize(holder, 34, 34)
+    holder:SetPoint(point, xOff, -40)
+    holder:EnableMouse(true)
+    holder:SetScript("OnEnter", showLadder)
+    holder:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    local tex = holder:CreateTexture(nil, "ARTWORK")
+    tex:SetAllPoints(holder)
+    tex:Hide()
+    return tex
+end
+
+local nowBadge  = rankBadge("TOPLEFT", 12)
+local nextBadge = rankBadge("TOPRIGHT", -12)
+
+local nowRank = serif(text(f, "GameFontNormal"), 16)
+nowRank:SetPoint("TOPLEFT", 52, -41)
+
+local nowName = text(f, "GameFontHighlightSmall")
+nowName:SetPoint("TOPLEFT", 52, -61)
+
+local nextRank = serif(text(f, "GameFontNormal", "RIGHT"), 16)
+nextRank:SetPoint("TOPRIGHT", -52, -41)
+
+local nextName = text(f, "GameFontHighlightSmall", "RIGHT")
+nextName:SetPoint("TOPRIGHT", -52, -61)
+
+local honorLabel = text(f, "GameFontNormalSmall")
+honorLabel:SetPoint("TOPLEFT", 14, -80)
+
+local rewardLine = text(f, "GameFontDisableSmall", "RIGHT")
+rewardLine:SetPoint("TOPRIGHT", -14, -80)
+
+--------------------------------------------------------------------------
+-- Progress bars.  Flat fills: the old UI-StatusBar art is a glossy gradient
+-- that fights every other surface here.  Captions sit at the two ends
+-- rather than the middle, so the text never collides with the fill's edge
+-- wherever that edge happens to be.
+--------------------------------------------------------------------------
+local function progressBar(parent, yOff, height, colour, template)
+    local back = CreateFrame("Frame", nil, parent)
+    back:SetPoint("TOPLEFT", 12, yOff)
+    back:SetPoint("TOPRIGHT", -12, yOff)
+    setSize(back, 1, height)
+    bg(back, TROUGH)
+    border(back, { EDGE[1], EDGE[2], EDGE[3], 0.7 })
+
+    local fill = CreateFrame("StatusBar", nil, back)
+    fill:SetPoint("TOPLEFT", 1, -1)
+    fill:SetPoint("BOTTOMRIGHT", -1, 1)
+    local tex = fill:CreateTexture(nil, "ARTWORK")
+    solid(tex, { colour[1], colour[2], colour[3], 0.9 })
+    fill:SetStatusBarTexture(tex)
+    fill:SetMinMaxValues(0, 1)
+    fill:SetValue(0)
+
+    -- A brighter line along the top of the fill, so it reads as lit rather
+    -- than as a flat block of colour.
+    local sheen = fill:CreateTexture(nil, "OVERLAY")
+    solid(sheen, { 1, 1, 1, 0.10 })
+    sheen:SetPoint("TOPLEFT", tex, "TOPLEFT", 0, 0)
+    sheen:SetPoint("TOPRIGHT", tex, "TOPRIGHT", 0, 0)
+    sheen:SetHeight(math.max(1, math.floor(height / 3)))
+
+    local tmpl = template or "GameFontHighlightSmall"
+    local caption = shadowed(back:CreateFontString(nil, "OVERLAY", tmpl))
+    caption:SetPoint("LEFT", back, "LEFT", 7, 0)
+    local value = shadowed(back:CreateFontString(nil, "OVERLAY", tmpl))
+    value:SetPoint("RIGHT", back, "RIGHT", -7, 0)
+
+    return { back = back, fill = fill, caption = caption, value = value, tex = tex }
+end
+
+local function setBar(bar, value, maximum, caption, valueText)
+    local frac = 0
+    if value and maximum and maximum > 0 then
+        frac = math.min(1, math.max(0, value / maximum))
+    end
+    bar.fill:SetValue(frac)
+    bar.caption:SetText(caption or "")
+    bar.value:SetText(valueText or "")
+end
+
+local rankBar  = progressBar(f, -100, 18, ACCENT)
+
+-- A caption between the two bars, naming the lower one and marking the two
+-- ends of the climb it draws. The bar beneath carries only its figures, so
+-- the words live here instead of inside it.
+local totalTitle = serif(text(f, "GameFontNormalSmall", "CENTER"), 12)
+totalTitle:SetPoint("TOP", f, "TOP", 0, -122)
+totalTitle:SetText(PURPLE .. "Total Rank Progress" .. R)
+
+local spanStart = text(f, "GameFontDisableSmall")
+spanStart:SetPoint("TOPLEFT", 14, -122)
+spanStart:SetText(GREY .. "Rank 1" .. R)
+
+local spanEnd = text(f, "GameFontDisableSmall", "RIGHT")
+spanEnd:SetPoint("TOPRIGHT", -14, -122)
+spanEnd:SetText(GREY .. "Rank 14" .. R)
+
+local totalBar = progressBar(f, -138, 13, ACCENT2, "GameFontDisableSmall")
+
+--------------------------------------------------------------------------
+-- A filled strip rather than a word over a rule: it gives each section a
+-- shoulder to sit on, which is what makes a list of figures read as a panel.
+--------------------------------------------------------------------------
+local function sectionHeader(parent, label, yOff, tint)
+    local banner = CreateFrame("Frame", nil, parent)
+    banner:SetPoint("TOPLEFT", 10, yOff + 4)
+    banner:SetPoint("TOPRIGHT", -10, yOff + 4)
+    setSize(banner, 1, 20)
+    bg(banner, BANNER)
+    border(banner, { EDGE[1], EDGE[2], EDGE[3], 0.5 })
+
+    local c = tint or ACCENT
+    local pip = banner:CreateTexture(nil, "ARTWORK")
+    solid(pip, { c[1], c[2], c[3], 0.9 })
+    pip:SetPoint("TOPLEFT", 1, -1)
+    pip:SetPoint("BOTTOMLEFT", 1, 1)
+    pip:SetWidth(3)
+
+    local h = serif(text(banner, "GameFontNormalSmall"), 13)
+    h:SetPoint("LEFT", 10, 0)
+    h:SetText(PURPLE .. label .. R)
+
+    local note = text(banner, "GameFontDisableSmall", "RIGHT")
+    note:SetPoint("RIGHT", -8, 0)
+    return h, note
+end
+
+--------------------------------------------------------------------------
+-- Tabs.  Each page is a frame of its own that the window sizes itself to,
+-- so moving between them makes the window shorter or taller rather than
+-- leaving three pages' worth of empty panel on screen.
+--------------------------------------------------------------------------
+local pages, tabs = {}, {}
+local activeTab = 1
+local selectTab
+
+local function newPage(height)
+    local p = CreateFrame("Frame", nil, f)
+    p:SetPoint("TOPLEFT", 0, PAGE_TOP)
+    p:SetPoint("TOPRIGHT", 0, PAGE_TOP)
+    p:SetHeight(height)
+    p.height = height
+    p:Hide()
+    return p
+end
+
+local function applyHeight()
+    local page = pages[activeTab]
+    local h = -PAGE_TOP + ((page and page.height) or 280) + FOOT
+    -- The top left corner is pinned first, so the window grows downwards
+    -- instead of about its centre.
+    local left, top = f:GetLeft(), f:GetTop()
+    if left and top then
+        f:ClearAllPoints()
+        f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+    end
+    setSize(f, W, h)
+end
+
+local function makeTab(index, label, x, width)
+    local b = CreateFrame("Button", nil, f)
+    setSize(b, width, 22)
+    b:SetPoint("TOPLEFT", x, -160)
+    local back = bg(b, CARD)
+    border(b, { EDGE[1], EDGE[2], EDGE[3], 0.4 })
+
+    local underline = b:CreateTexture(nil, "OVERLAY")
+    solid(underline, { ACCENT[1], ACCENT[2], ACCENT[3], 1 })
+    underline:SetPoint("BOTTOMLEFT", 1, 1)
+    underline:SetPoint("BOTTOMRIGHT", -1, 1)
+    underline:SetHeight(2)
+    underline:Hide()
+
+    local fs = serif(text(b, "GameFontNormalSmall", "CENTER"), 12)
+    fs:SetAllPoints(b)
+    fs:SetText(GREY .. label .. R)
+
+    b.setActive = function(on)
+        solid(back, on and TITLE or CARD)
+        if on then underline:Show() else underline:Hide() end
+        fs:SetText((on and GOLD or GREY) .. label .. R)
+    end
+    b:SetScript("OnClick", function() selectTab(index) end)
+    b:SetScript("OnEnter", function()
+        if activeTab ~= index then solid(back, CARD_UP) end
+    end)
+    b:SetScript("OnLeave", function()
+        if activeTab ~= index then solid(back, CARD) end
+    end)
+    return b
+end
+
+-- Three across the full width, with a hair of air between them.
+local TAB_W = math.floor((W - 20 - 8) / 3)
+tabs[1] = makeTab(1, "Tracker",    10, TAB_W)
+tabs[2] = makeTab(2, "Satin Set",  10 + TAB_W + 4, TAB_W)
+tabs[3] = makeTab(3, "Reputation", 10 + (TAB_W + 4) * 2, TAB_W)
+
+--------------------------------------------------------------------------
+-- Page one: what the last match gave, and the running totals
+--------------------------------------------------------------------------
+local trackerPage = newPage(290)
+pages[1] = trackerPage
+
+sectionHeader(trackerPage, "PREVIOUS INSTANCE", -4)
+
+local lastZone = serif(text(trackerPage, "GameFontNormalLarge"), 19)
+lastZone:SetPoint("TOPLEFT", 14, -24)
+
+local lastWhen = text(trackerPage, "GameFontDisableSmall", "RIGHT")
+lastWhen:SetPoint("TOPRIGHT", -14, -26)
+
+local lastGains = text(trackerPage, "GameFontHighlight")
+lastGains:SetPoint("TOPLEFT", 14, -50)
+
+--------------------------------------------------------------------------
+-- Per-instance totals.  Three right-aligned numeric columns at fixed
+-- offsets: padding numbers with spaces can never line up in a proportional
+-- font, which is why the old table drifted.
+--------------------------------------------------------------------------
+sectionHeader(trackerPage, "BY INSTANCE", -78)
+
+local function colHeader(label, xOff)
+    local fs = text(trackerPage, "GameFontDisableSmall", "RIGHT")
+    fs:SetPoint("TOPRIGHT", xOff, -98)
+    fs:SetText(label)
+    return fs
+end
+
+local instHead = text(trackerPage, "GameFontDisableSmall")
+instHead:SetPoint("TOPLEFT", 14, -98)
+instHead:SetText("Instance")
+colHeader("Runs", COL_RUNS)
+colHeader("Rank Pts", COL_RANK)
+colHeader("Honor", COL_HONOR)
+
+local rows = {}
+for i, bgDef in ipairs(NS.BGS) do
+    local y = -114 - (i - 1) * 20
+
+    -- Each row is its own card. Separate surfaces read as a list of things
+    -- rather than as a block of text that happens to have gaps in it.
+    local card = CreateFrame("Frame", nil, trackerPage)
+    card:SetPoint("TOPLEFT", 10, y + 3)
+    card:SetPoint("TOPRIGHT", -10, y + 3)
+    setSize(card, 1, 19)
+    local cardBg = bg(card, CARD)
+    border(card, { EDGE[1], EDGE[2], EDGE[3], 0.3 })
+    card:EnableMouse(true)
+
+    local holder, iconTex = framedIcon(card, 15)
+    holder:SetPoint("LEFT", 3, 0)
+
+    local nameFS = text(card, "GameFontHighlightSmall")
+    nameFS:SetPoint("LEFT", holder, "RIGHT", 5, 0)
+
+    local function cell(xOff)
+        local fs = text(card, "GameFontHighlightSmall", "RIGHT")
+        fs:SetPoint("RIGHT", xOff + 10, 0)
+        return fs
+    end
+
+    local row = {
+        card = card, bgTex = cardBg, icon = iconTex, name = nameFS,
+        runs = cell(COL_RUNS), rank = cell(COL_RANK), honor = cell(COL_HONOR),
+        def = bgDef,
+    }
+
+    card:SetScript("OnEnter", function(self)
+        solid(cardBg, CARD_UP)
+        local db = NS.ensureDB()
+        local t = db.totals[bgDef.key]
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(bgDef.zone)
+        if t then
+            GameTooltip:AddDoubleLine("Runs", t.runs or 0, 0.88, 0.80, 0.60, 1, 1, 1)
+            if not bgDef.noRank then
+                GameTooltip:AddDoubleLine("Rank Points", comma(t.rank or 0),
+                    0.88, 0.80, 0.60, 1, 1, 1)
+            end
+            GameTooltip:AddDoubleLine("Honor", comma(t.honor or 0), 0.88, 0.80, 0.60, 1, 1, 1)
+            -- Runs banked before this place was known to award none are
+            -- still marked unmeasured in the saved totals. There is nothing
+            -- to measure here, so the warning would only mislead.
+            if (t.missed or 0) > 0 and not bgDef.noRank then
+                GameTooltip:AddLine((t.missed == 1 and "1 run" or t.missed .. " runs")
+                    .. " could not be measured", 0.92, 0.75, 0.42, true)
+            end
+        else
+            GameTooltip:AddLine("No runs recorded yet", 0.6, 0.58, 0.52)
+        end
+        if bgDef.noRank then
+            GameTooltip:AddLine("Awards Honor only - no Rank Points here",
+                0.92, 0.75, 0.42, true)
+        end
+        GameTooltip:Show()
+    end)
+    card:SetScript("OnLeave", function()
+        solid(cardBg, CARD)
+        GameTooltip:Hide()
+    end)
+
+    rows[bgDef.key] = row
+end
+
+--------------------------------------------------------------------------
+-- Marks, as a two by two grid of icon and count
+--------------------------------------------------------------------------
+sectionHeader(trackerPage, "MARKS HELD", -202)
+
+local markCells = {}
+for i, bgDef in ipairs(NS.BGS) do
+    local col = (i - 1) % 2
+    local rowN = math.floor((i - 1) / 2)
+    local cell = CreateFrame("Frame", nil, trackerPage)
+    setSize(cell, CELL_W, 26)
+    cell:SetPoint("TOPLEFT", COL_X[col + 1], -224 - rowN * 30)
+
+    -- One icon standing beside both lines, so the token heads the place
+    -- and its tally together rather than only the abbreviation.
+    local holder, tex = framedIcon(cell, 20)
+    holder:SetPoint("LEFT", 0, 0)
+
+    -- The battleground is named in full here. The grid has the room for
+    -- it, and nowhere else in the panel spells these out.
+    local name = text(cell, "GameFontHighlightSmall")
+    name:SetPoint("TOPLEFT", 26, -1)
+    name:SetText(PURPLE .. bgDef.zone .. R)
+
+    local count = text(cell, "GameFontHighlightSmall")
+    count:SetPoint("TOPLEFT", 26, -14)
+
+    markCells[bgDef.key] = { icon = tex, name = name, count = count, def = bgDef }
+end
+
+--------------------------------------------------------------------------
+-- Page two: the blue set, and the epic seals that upgrade it
+--------------------------------------------------------------------------
+local setPage = newPage(302)
+pages[2] = setPage
+
+local setProgress = progressBar(setPage, -6, 16, ACCENT)
+
+local setLine = text(setPage, "GameFontHighlightSmall")
+setLine:SetPoint("TOPLEFT", 14, -28)
+
+sectionHeader(setPage, "PREMIER SATIN", -52)
+
+-- One cell shared by both grids: an icon, a slot name and a cost.
+local function gridCell(parent, index, yTop)
+    local col = (index - 1) % 2
+    local rowN = math.floor((index - 1) / 2)
+    local b = CreateFrame("Button", nil, parent)
+    setSize(b, CELL_W, 20)
+    b:SetPoint("TOPLEFT", COL_X[col + 1], yTop - rowN * 22)
+    b:RegisterForClicks("LeftButtonUp")
+
+    local holder, tex = framedIcon(b, 18)
+    holder:SetPoint("LEFT", 0, 0)
+    local label = text(b, "GameFontHighlightSmall")
+    label:SetPoint("LEFT", holder, "RIGHT", 6, 0)
+    return b, tex, label
+end
+
+local pieceCells = {}
+for i, p in ipairs(NS.SET) do
+    local b, tex, label = gridCell(setPage, i, -74)
+
+    -- The cost reads as two priced pairs: a figure with its own coin tight
+    -- beside it, then air, then the next. Every piece is at a fixed offset
+    -- from the right edge rather than chained off its neighbour, so the
+    -- columns line up down the page whatever width a number turns out to be.
+    local markHolder, markTex = framedIcon(b, 13)
+    markHolder:SetPoint("RIGHT", 0, 0)
+
+    -- Each number box is only as wide as its longest value. A box wider
+    -- than its text is empty space on the text's left, and right aligned
+    -- that empty space lands between the pair and its neighbour, which is
+    -- where most of the gap was coming from rather than from the spacing.
+    local countFS = text(b, "GameFontHighlightSmall", "RIGHT")
+    countFS:SetPoint("RIGHT", -15, 0)
+    countFS:SetWidth(16)
+
+    local honorHolder, honorTex = framedIcon(b, 13)
+    honorHolder:SetPoint("RIGHT", -34, 0)
+
+    local honorFS = text(b, "GameFontHighlightSmall", "RIGHT")
+    honorFS:SetPoint("RIGHT", -49, 0)
+    honorFS:SetWidth(36)
+
+    label:SetPoint("RIGHT", b, "RIGHT", -89, 0)
+    label:SetJustifyH("LEFT")
+
+    b.piece = p
+    b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        local link = self.owned and GetInventoryItemLink("player", p.slotId) or nil
+        if link then
+            pcall(GameTooltip.SetHyperlink, GameTooltip, link)
+        else
+            GameTooltip:AddLine(p.name)
+            GameTooltip:AddDoubleLine("Slot", p.slot, 0.88, 0.80, 0.60, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Honor", comma(p.honor), 0.88, 0.80, 0.60, 1, 1, 1)
+            local short = NS.BG_BY_KEY[p.mk] and NS.BG_BY_KEY[p.mk].short or p.mk
+            GameTooltip:AddDoubleLine("Marks", p.marks .. "  " .. short, 0.88, 0.80, 0.60, 1, 1, 1)
+            if self.owned then
+                GameTooltip:AddLine("Owned, but not worn right now", 0.56, 0.83, 0.49)
+            end
+        end
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    b:SetScript("OnClick", function()
+        local link = GetInventoryItemLink("player", p.slotId)
+        if link and _G.ChatEdit_InsertLink then pcall(ChatEdit_InsertLink, link) end
+    end)
+    pieceCells[p.key] = { button = b, icon = tex, label = label, piece = p,
+                          count = countFS, markIcon = markTex, markHolder = markHolder,
+                          honor = honorFS, honorIcon = honorTex,
+                          honorHolder = honorHolder }
+end
+
+local sealHead, sealNote = sectionHeader(setPage, "EMBOLDENED SEALS", -168, PURPLEB)
+sealHead:SetText(EPIC .. "EMBOLDENED SEALS" .. R)
+
+local sealCells = {}
+for i, s in ipairs(NS.SEALS) do
+    local b, tex, label = gridCell(setPage, i, -192)
+    -- One value, not two: whichever of the rank and the price is the thing
+    -- standing between you and the seal. It takes the column the pieces
+    -- above put their marks in, and its coin theirs, so the two grids still
+    -- read as one table even though a seal has half as much to say.
+    local costHolder, costTex = framedIcon(b, 13)
+    costHolder:SetPoint("RIGHT", 0, 0)
+
+    local costFS = text(b, "GameFontHighlightSmall", "RIGHT")
+    costFS:SetPoint("RIGHT", -15, 0)
+    costFS:SetWidth(48)
+
+    label:SetPoint("RIGHT", b, "RIGHT", -69, 0)
+    label:SetJustifyH("LEFT")
+    b.seal = s
+    b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(s.name, 0.64, 0.21, 0.93)
+        GameTooltip:AddDoubleLine("Upgrades", s.slot, 0.88, 0.80, 0.60, 1, 1, 1)
+        GameTooltip:AddDoubleLine("Honor", comma(s.honor), 0.88, 0.80, 0.60, 1, 1, 1)
+        -- Shown as the vendor words it, both factions' titles and all, so it
+        -- can be matched against the tooltip in the shop without translating.
+        GameTooltip:AddDoubleLine("Requires", "Rank " .. s.rank,
+            0.88, 0.80, 0.60, 1, 1, 1)
+        GameTooltip:AddLine(s.rankFull, 0.6, 0.58, 0.52)
+        if self.held and self.held > 0 then
+            GameTooltip:AddLine("You are carrying "
+                .. (self.held == 1 and "one" or self.held), 0.56, 0.83, 0.49)
+        elseif self.locked then
+            GameTooltip:AddLine("Your rank is not high enough yet", 0.88, 0.54, 0.48)
+        elseif self.afford == false then
+            GameTooltip:AddLine("Not enough Honor yet", 0.92, 0.75, 0.42)
+        else
+            GameTooltip:AddLine("You can buy this now", 0.56, 0.83, 0.49)
+        end
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    sealCells[s.key] = { button = b, icon = tex, label = label, seal = s,
+                         cost = costFS, costIcon = costTex, costHolder = costHolder }
+end
+
+--------------------------------------------------------------------------
+-- Page three: standing with the battleground factions
+--------------------------------------------------------------------------
+local repPage = newPage(120)
+pages[3] = repPage
+
+local repHead, repNote = sectionHeader(repPage, "BATTLEGROUND FACTIONS", -4)
+
+local repEmpty = text(repPage, "GameFontDisableSmall")
+repEmpty:SetPoint("TOPLEFT", 14, -30)
+repEmpty:SetPoint("TOPRIGHT", -14, -30)
+
+-- Six is more than the four battlegrounds need, and spare rows simply stay
+-- hidden, so an extra faction appearing one day costs nothing.
+local REP_SLOTS = 6
+local repRows = {}
+for i = 1, REP_SLOTS do
+    local card = CreateFrame("Frame", nil, repPage)
+    card:SetPoint("TOPLEFT", 10, -26 - (i - 1) * 36)
+    card:SetPoint("TOPRIGHT", -10, -26 - (i - 1) * 36)
+    setSize(card, 1, 32)
+    local cardBg = bg(card, CARD)
+    border(card, { EDGE[1], EDGE[2], EDGE[3], 0.3 })
+    card:EnableMouse(true)
+
+    local nameFS = text(card, "GameFontNormalSmall")
+    nameFS:SetPoint("TOPLEFT", 8, -3)
+
+    local standFS = text(card, "GameFontHighlightSmall", "RIGHT")
+    standFS:SetPoint("TOPRIGHT", -8, -3)
+
+    local trough = CreateFrame("Frame", nil, card)
+    trough:SetPoint("BOTTOMLEFT", 8, 5)
+    trough:SetPoint("BOTTOMRIGHT", -8, 5)
+    setSize(trough, 1, 8)
+    bg(trough, TROUGH)
+    border(trough, { EDGE[1], EDGE[2], EDGE[3], 0.5 })
+
+    local fill = CreateFrame("StatusBar", nil, trough)
+    fill:SetPoint("TOPLEFT", 1, -1)
+    fill:SetPoint("BOTTOMRIGHT", -1, 1)
+    local ftex = fill:CreateTexture(nil, "ARTWORK")
+    solid(ftex, { ACCENT[1], ACCENT[2], ACCENT[3], 0.9 })
+    fill:SetStatusBarTexture(ftex)
+    fill:SetMinMaxValues(0, 1)
+    fill:SetValue(0)
+
+    card:SetScript("OnEnter", function(self)
+        if not self.fac then return end
+        solid(cardBg, CARD_UP)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(self.fac.name)
+        GameTooltip:AddDoubleLine("Standing", self.standingText or "?",
+            0.88, 0.80, 0.60, 1, 1, 1)
+        if self.into and self.span and self.span > 0 then
+            GameTooltip:AddDoubleLine("Progress",
+                comma(self.into) .. " / " .. comma(self.span), 0.88, 0.80, 0.60, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Still to go",
+                comma(self.span - self.into), 0.88, 0.80, 0.60, 1, 1, 1)
+        end
+        GameTooltip:Show()
+    end)
+    card:SetScript("OnLeave", function()
+        solid(cardBg, CARD)
+        GameTooltip:Hide()
+    end)
+
+    card:Hide()
+    repRows[i] = { card = card, bgTex = cardBg, name = nameFS,
+                   standing = standFS, fill = fill, tex = ftex }
+end
+
+local footer = text(f, "GameFontDisableSmall")
+footer:SetPoint("BOTTOMLEFT", 14, 9)
+
+--------------------------------------------------------------------------
+-- Page refreshes.  Only the page on show is filled in: the other two are
+-- hidden, and drawing into a hidden frame is work for nobody.
+--------------------------------------------------------------------------
+local function refreshTracker(db, markArt, marks, need)
+    local vend = (NS.GetVendorArt and NS.GetVendorArt()) or {}
+    vend.mark = vend.mark or {}
+    local last = db.last
+    if last then
+        lastZone:SetText(WHITE .. (last.zone or "?") .. R)
+        lastWhen:SetText(GREY .. ago(last.when) .. R)
+        -- rank is nil when no source could measure the match.  Saying so
+        -- beats showing a zero that looks like a match worth nothing.
+        local gain
+        if last.noRank then
+            gain = GREY .. "No Rank Points here" .. R
+        elseif last.rank then
+            gain = string.format("%s+%s%s %sRank Points%s", GREEN, comma(last.rank), R, GREY, R)
+        else
+            gain = GOLD .. "Rank Points not read" .. R
+        end
+        lastGains:SetText(string.format("%s      %s+%s%s %sHonor%s",
+            gain, GOLD, comma(last.honor or 0), R, GREY, R))
+    elseif db.pending then
+        lastZone:SetText(WHITE .. (db.pending.zone or "?") .. R)
+        lastWhen:SetText(GOLD .. "in progress" .. R)
+        lastGains:SetText(GREY .. "Counting from the moment you zoned in." .. R)
+    else
+        lastZone:SetText(GREY .. "Nothing yet" .. R)
+        lastWhen:SetText("")
+        lastGains:SetText(GREY .. "Play a battleground and it lands here." .. R)
+    end
+
+    for key, row in pairs(rows) do
+        local t = db.totals[key]
+        row.name:SetText(WHITE .. row.def.zone .. R)
+        -- The battleground's own token: what is in the bags, failing that
+        -- what the vendor's cost list showed, failing that the icon this one
+        -- is known to use. Nothing else names these places by picture.
+        local art = tokenArt(row.def, markArt[key], vend)
+        paint(row.icon, art, art ~= nil)
+        if t then
+            row.runs:SetText(WHITE .. (t.runs or 0) .. R)
+            row.honor:SetText(GOLD .. comma(t.honor or 0) .. R)
+        else
+            row.runs:SetText(GREY .. "0" .. R)
+            row.honor:SetText(GREY .. "0" .. R)
+        end
+        if row.def.noRank then
+            -- A dash, not a zero: nothing was missed here, there is simply
+            -- nothing to count.
+            row.rank:SetText(GREY .. "-" .. R)
+        elseif t then
+            -- A trailing ? marks a total that is an undercount, because some
+            -- of those matches could not be measured.
+            local missed = (t.missed or 0) > 0
+            row.rank:SetText(string.format("%s%s%s%s",
+                missed and GOLD or GREEN, comma(t.rank or 0), missed and "?" or "", R))
+        else
+            row.rank:SetText(GREY .. "0" .. R)
+        end
+    end
+
+    for key, cell in pairs(markCells) do
+        local have, want = marks[key] or 0, need[key] or 0
+        local art = tokenArt(cell.def, markArt[key], vend)
+        paint(cell.icon, art, have > 0)
+        if want == 0 then
+            -- Every piece using this mark is already bought, so no target.
+            cell.count:SetText(string.format("%s%d%s %sdone%s", GREEN, have, R, GREY, R))
+        else
+            local colour = have >= want and GREEN or GOLD
+            cell.count:SetText(string.format("%s%d%s%s / %d%s",
+                colour, have, R, GREY, want, R))
+        end
+    end
+end
+
+local function refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
+                          marks, markArt, pieceArt)
+    marks, markArt, pieceArt = marks or {}, markArt or {}, pieceArt or {}
+    local vend = (NS.GetVendorArt and NS.GetVendorArt()) or {}
+    vend.piece, vend.seal, vend.mark = vend.piece or {}, vend.seal or {}, vend.mark or {}
+    local honorArt = NS.HonorIcon and NS.HonorIcon() or nil
+
+    -- A price with no coin to show simply goes without: a question mark
+    -- beside a number would read as a cost nobody can identify.
+    local function coin(holder, tex)
+        if honorArt then
+            tex:SetTexture(honorArt)
+            tex:SetAlpha(1)
+            pcall(tex.SetDesaturated, tex, false)
+            holder:Show()
+        else
+            holder:Hide()
+        end
+    end
+    local spent = NS.SET_HONOR - honorLeft
+    setBar(setProgress, spent, NS.SET_HONOR,
+        GREY .. ownedCount .. " of 8 pieces" .. R,
+        WHITE .. math.floor((spent / NS.SET_HONOR) * 100 + 0.5) .. "%" .. R)
+    setLine:SetText(string.format("%s%s%s honor spent      %s%s%s still to go",
+        GREEN, comma(spent), R, GOLD, comma(honorLeft), R))
+
+    for _, p in ipairs(NS.SET) do
+        local cell = pieceCells[p.key]
+        local isOwned = owned[p.key] and true or false
+        cell.button.owned = isOwned
+        cell.label:SetText((isOwned and GREEN or GREY) .. p.label .. R)
+
+        -- The piece as it really looks: worn first, then a copy in a bag,
+        -- then whatever the vendor's list showed. Grey while unearned.
+        local art = (isOwned and GetInventoryItemTexture("player", p.slotId))
+            or pieceArt[p.key]
+            or (NS.ItemIcon and NS.ItemIcon(p.id))
+            or vend.piece[p.key]
+        paint(cell.icon, art, isOwned)
+
+        if isOwned then
+            -- Bought and paid for, so the price has nothing left to say.
+            cell.honor:SetText("")
+            cell.count:SetText("")
+            cell.markHolder:Hide()
+            cell.honorHolder:Hide()
+        else
+            cell.honor:SetText(GREY .. comma(p.honor) .. R)
+            coin(cell.honorHolder, cell.honorIcon)
+
+            local held = marks[p.mk] or 0
+            local enough = held >= p.marks
+            local token = tokenArt(NS.BG_BY_KEY[p.mk], markArt[p.mk], vend)
+            paint(cell.markIcon, token, enough)
+            cell.count:SetText((enough and GREEN or GOLD) .. p.marks .. R)
+            cell.markHolder:Show()
+        end
+    end
+
+    local held, sealArt = nil, nil
+    if NS.GetSeals then held, sealArt = NS.GetSeals() end
+    held, sealArt = held or {}, sealArt or {}
+
+    local reachable, reachCost = 0, 0
+    for _, s in ipairs(NS.SEALS) do
+        local cell = sealCells[s.key]
+        local have = held[s.key]
+        local locked = (not rankLevel) or rankLevel < s.rank
+        local afford = honor and honor >= s.honor
+
+        cell.button.held = have
+        cell.button.locked = locked
+        cell.button.afford = afford
+        if not locked then
+            reachable = reachable + 1
+            reachCost = reachCost + s.honor
+        end
+
+        local art = sealArt[s.key]
+            or (NS.ItemIcon and NS.ItemIcon(s.id))
+            or vend.seal[s.key]
+        paint(cell.icon, art, have ~= nil)
+
+        if have then
+            cell.label:SetText(EPIC .. s.slot .. R)
+            cell.cost:SetText(GREEN .. "held" .. R)
+            cell.costHolder:Hide()
+        elseif locked then
+            -- The rank is the only thing in the way, so it is the only thing
+            -- the cell says. A price you cannot act on yet is noise; it is
+            -- still on the tooltip for anyone saving towards it.
+            cell.label:SetText(GREY .. s.slot .. R)
+            cell.cost:SetText(RED .. "Rank " .. s.rank .. R)
+            cell.costHolder:Hide()
+        else
+            -- The rank is behind you, so the price takes its place.
+            cell.label:SetText(EPIC .. s.slot .. R)
+            cell.cost:SetText((afford and GREEN or GOLD) .. comma(s.honor) .. R)
+            coin(cell.costHolder, cell.costIcon)
+        end
+    end
+
+    if reachable == 0 then
+        sealNote:SetText(GREY .. "none at your rank yet" .. R)
+    else
+        sealNote:SetText(string.format("%s%d of 8%s %sat your rank  -  %s honor%s",
+            WHITE, reachable, R, GREY, comma(reachCost), R))
+    end
+end
+
+local function refreshRep()
+    local list, header = nil, nil
+    if NS.GetForces then list, header = NS.GetForces() end
+    list = list or {}
+
+    repHead:SetText(PURPLE .. string.upper(header or "BATTLEGROUND FACTIONS") .. R)
+
+    local shown = 0
+    for i = 1, REP_SLOTS do
+        local row = repRows[i]
+        local fac = list[i]
+        if fac then
+            shown = shown + 1
+            row.card.fac = fac
+
+            local into = (fac.value or 0) - (fac.min or 0)
+            local span = (fac.max or 0) - (fac.min or 0)
+            row.card.into, row.card.span = into, span
+
+            local label = _G["FACTION_STANDING_LABEL" .. tostring(fac.standing or 4)]
+            row.card.standingText = label or "?"
+
+            local c = _G.FACTION_BAR_COLORS and _G.FACTION_BAR_COLORS[fac.standing]
+            if c then
+                solid(row.tex, { c.r, c.g, c.b, 0.9 })
+            else
+                solid(row.tex, { ACCENT[1], ACCENT[2], ACCENT[3], 0.9 })
+            end
+
+            row.name:SetText(WHITE .. (fac.name or "?") .. R)
+            if span > 0 then
+                row.standing:SetText(string.format("%s%s%s  %s%s / %s%s",
+                    PURPLE, label or "?", R, GREY, comma(into), comma(span), R))
+                row.fill:SetValue(math.min(1, math.max(0, into / span)))
+            else
+                -- Exalted, where there is no next step to fill towards.
+                row.standing:SetText(PURPLE .. (label or "?") .. R)
+                row.fill:SetValue(1)
+            end
+            row.card:Show()
+        else
+            row.card.fac = nil
+            row.card:Hide()
+        end
+    end
+
+    if shown == 0 then
+        repEmpty:SetText(GREY .. "No battleground factions found. They appear once "
+            .. "you have earned standing with one of them." .. R)
+        repEmpty:Show()
+        repNote:SetText("")
+    else
+        repEmpty:Hide()
+        repNote:SetText(GREY .. shown .. (shown == 1 and " faction" or " factions") .. R)
+    end
+
+    -- The page is only as tall as the factions actually on it.
+    local h = 26 + math.max(1, shown) * 36 + 8
+    if repPage.height ~= h then
+        repPage.height = h
+        repPage:SetHeight(h)
+        if activeTab == 3 then applyHeight() end
+    end
+end
+
+--------------------------------------------------------------------------
+-- Refresh
+--------------------------------------------------------------------------
+function NS.Refresh()
+    -- Events fire whether or not the window is up, and in a battleground they
+    -- fire constantly. None of the work below is worth doing for a panel
+    -- nobody is looking at; Toggle refreshes on the way open.
+    if not f:IsShown() then
+        if NS.RefreshBar then NS.RefreshBar() end
+        return
+    end
+
+    local db = NS.ensureDB()
+
+    -- The fourth return is set only when the figure came from memory rather
+    -- than from the PvP window, which has to be open to be read.
+    local rank, rankMax, rankLevel, remembered = NS.readRankFull()
+    local total, totalMax = NS.readRankTotal()
+    local honor = NS.readHonor()
+
+    if remembered then
+        footer:SetText(GREY .. "* last read " .. ago(remembered)
+            .. " - open the PvP window to update" .. R)
+    else
+        footer:SetText(GREY .. "/satin help  for commands" .. R)
+    end
+
+    honorLabel:SetText(string.format("%sHonor%s  %s%s%s", GREY, R,
+        GOLD, honor and comma(honor) or "not read", R))
+
+    -- Where you stand.
+    if rankLevel then
+        nowRank:SetText(GOLD .. "Rank " .. rankLevel .. R
+            .. (remembered and (GREY .. " *" .. R) or ""))
+        nowName:SetText(WHITE .. (NS.RankName(rankLevel) or "") .. R)
+        local art = NS.RankBadge(rankLevel)
+        if art then nowBadge:SetTexture(art) nowBadge:Show() else nowBadge:Hide() end
+    else
+        nowRank:SetText(GREY .. "Rank -" .. R)
+        nowName:SetText(GREY .. "not read yet" .. R)
+        nowBadge:Hide()
+    end
+
+    -- Where you are headed, and what waits there.
+    local nextLevel = (rankLevel and rankLevel < 14) and (rankLevel + 1) or nil
+    if nextLevel then
+        nextRank:SetText(PURPLE .. "Rank " .. nextLevel .. R)
+        nextName:SetText(WHITE .. (NS.RankName(nextLevel) or "") .. R)
+        local art = NS.RankBadge(nextLevel)
+        if art then nextBadge:SetTexture(art) nextBadge:Show() else nextBadge:Hide() end
+
+        local rewards = NS.RankRewards(nextLevel)
+        if #rewards > 0 then
+            rewardLine:SetText(GREY .. "opens  " .. R
+                .. GOLD .. table.concat(rewards, ",  ") .. R)
+        else
+            rewardLine:SetText(GREY .. "nothing new at that rank" .. R)
+        end
+    elseif rankLevel then
+        -- Nothing above High Warlord to climb towards.
+        nextRank:SetText(GOLD .. "Highest" .. R)
+        nextName:SetText(GREY .. "nothing above this" .. R)
+        nextBadge:Hide()
+        rewardLine:SetText("")
+    else
+        nextRank:SetText("")
+        nextName:SetText("")
+        nextBadge:Hide()
+        rewardLine:SetText("")
+    end
+
+    -- The climb to the next rank.
+    if rank and rankMax and rankMax > 0 then
+        setBar(rankBar, rank, rankMax,
+            GREY .. "to Rank " .. ((rankLevel or 0) + 1) .. R,
+            WHITE .. comma(rank) .. R .. GREY .. " / " .. comma(rankMax) .. R)
+    elseif rank then
+        setBar(rankBar, 0, 0, GREY .. "Rank Points" .. R, WHITE .. comma(rank) .. R)
+    else
+        setBar(rankBar, 0, 0, GOLD .. "Rank Points not read yet" .. R, "")
+    end
+
+    -- The season as a whole.  Falls back to the remembered figures, which is
+    -- what the star beside the rank is warning about.
+    local cached = db.rank
+    local sTotal, sMax = total, totalMax
+    if not (sTotal and sMax) and cached then sTotal, sMax = cached.total, cached.totalMax end
+    if sTotal and sMax and sMax > 0 then
+        setBar(totalBar, sTotal, sMax, "",
+            GREY .. comma(sTotal) .. " / " .. comma(sMax) .. R)
+    else
+        setBar(totalBar, 0, 0, "", GREY .. "-" .. R)
+    end
+
+    -- The bar's maximum is the season's current rank cap rather than the end
+    -- of the track, so the right hand label names whichever rank that cap
+    -- reaches, and says so plainly while it is still short of the last one.
+    local capRank = (sMax and NS.RankAtTotal) and NS.RankAtTotal(sMax) or nil
+    if capRank and capRank < 14 then
+        spanEnd:SetText(GREY .. "Rank " .. capRank .. " this week" .. R)
+    else
+        spanEnd:SetText(GREY .. "Rank 14" .. R)
+    end
+
+    if activeTab == 3 then
+        refreshRep()
+        if NS.RefreshBar then NS.RefreshBar() end
+        return
+    end
+
+    -- Both remaining pages want to know what is owned and what is held.
+    local owned, ownedCount, pieceArt = NS.GetOwned()
+    local marks, markNames, markArt = NS.GetMarks()
+    markArt = markArt or {}
+    local need = {}
+    for _, bgDef in ipairs(NS.BGS) do need[bgDef.key] = 0 end
+    local honorLeft = 0
+    for _, p in ipairs(NS.SET) do
+        if not owned[p.key] then
+            need[p.mk] = (need[p.mk] or 0) + p.marks
+            honorLeft = honorLeft + p.honor
+        end
+    end
+
+    if activeTab == 1 then
+        refreshTracker(db, markArt, marks, need)
+    else
+        refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
+            marks, markArt, pieceArt)
+    end
+
+    if NS.RefreshBar then NS.RefreshBar() end
+end
+
+selectTab = function(index)
+    activeTab = index
+    for n, page in ipairs(pages) do
+        if n == index then page:Show() else page:Hide() end
+        tabs[n].setActive(n == index)
+    end
+    NS.ensureDB().ui.tab = index
+    applyHeight()
+    NS.Refresh()
+end
+NS.SelectTab = selectTab
+
+function NS.Toggle()
+    if f:IsShown() then
+        f:Hide()
+    else
+        local db = NS.ensureDB()
+        local p = db.ui.pos
+        f:ClearAllPoints()
+        if p and p.point == "TOPLEFT" then
+            f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", p.x or 0, p.y or 0)
+        elseif p then
+            f:SetPoint(p.point or "CENTER", UIParent, p.rel or "CENTER", p.x or 0, p.y or 0)
+        else
+            f:SetPoint("CENTER")
+        end
+        -- Opening the panel by hand is rare and deliberate, so it is a fair
+        -- moment to go looking for the rank strings if they are still unknown.
+        if NS.ensureRankStrings then NS.ensureRankStrings(true) end
+        -- Shown before the refresh, not after: Refresh now does nothing for a
+        -- hidden panel, so filling it in first would fill in nothing.
+        f:Show()
+        selectTab(db.ui.tab or activeTab)
+    end
+end
+
+-- The default page, set up without the window ever being shown.
+for n, page in ipairs(pages) do
+    if n == 1 then page:Show() else page:Hide() end
+    tabs[n].setActive(n == 1)
+end
+
+NS.frame = f

@@ -1,0 +1,6 @@
+# Editor and OS leavings
+*.bak
+*.orig
+*~
+.DS_Store
+Thumbs.db

@@ -1,0 +1,4 @@
+# Keep line endings as they are on disk. The Lua is edited in place in the
+# live addon folder, so a checkout that rewrote them would show every file
+# as changed on the next edit.
+* text=auto eol=lf
