@@ -2,3 +2,6 @@
 # live addon folder, so a checkout that rewrote them would show every file
 # as changed on the next edit.
 * text=auto eol=lf
+
+# Artwork is binary: never let the line ending rule above touch it.
+*.png binary
