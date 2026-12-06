@@ -480,17 +480,19 @@ local function makeTab(index, label, x, width)
     return b
 end
 
--- Three across the full width, with a hair of air between them.
-local TAB_W = math.floor((W - 20 - 8) / 3)
-tabs[1] = makeTab(1, "Tracker",    10, TAB_W)
-tabs[2] = makeTab(2, "Set",        10 + TAB_W + 4, TAB_W)
+-- Four across the full width, with a hair of air between them. The set
+-- leads because it is what the panel is for; the rest support it.
+local TAB_W = math.floor((W - 20 - 12) / 4)
+tabs[1] = makeTab(1, "Set",        10, TAB_W)
+tabs[2] = makeTab(2, "Tracker",    10 + (TAB_W + 4), TAB_W)
 tabs[3] = makeTab(3, "Reputation", 10 + (TAB_W + 4) * 2, TAB_W)
+tabs[4] = makeTab(4, "Instances",  10 + (TAB_W + 4) * 3, TAB_W)
 
 --------------------------------------------------------------------------
 -- Page one: what the last match gave, and the running totals
 --------------------------------------------------------------------------
 local trackerPage = newPage(290)
-pages[1] = trackerPage
+pages[2] = trackerPage
 
 sectionHeader(trackerPage, "PREVIOUS INSTANCE", -4)
 
@@ -627,7 +629,7 @@ end
 -- Page two: the blue set, and the epic seals that upgrade it
 --------------------------------------------------------------------------
 local setPage = newPage(302)
-pages[2] = setPage
+pages[1] = setPage
 
 local setProgress = progressBar(setPage, -6, 16, ACCENT)
 
@@ -654,7 +656,7 @@ for i = 1, 3 do
     b:SetScript("OnClick", function(self)
         local def = NS.SetsForPlayer()[self.setIndex or 0]
         if def and NS.ApplySet and NS.ApplySet(def) then
-            local db = NS.EnsureDB and NS.EnsureDB()
+            local db = NS.ensureDB()
             if db then db.setName = def.name end
             if NS.Refresh then NS.Refresh() end
         end
@@ -670,7 +672,7 @@ local function refreshSetChrome()
     local list = (NS.SetsForPlayer and NS.SetsForPlayer()) or {}
 
     if not setRestored then
-        local db = NS.EnsureDB and NS.EnsureDB()
+        local db = NS.ensureDB()
         if db and db.setName then
             for _, def in ipairs(list) do
                 if def.name == db.setName then NS.ApplySet(def) end
@@ -692,8 +694,10 @@ local function refreshSetChrome()
     end
 
     setHeader:SetText(PURPLE .. "PREMIER " .. string.upper(cur and cur.name or "SET") .. R)
-    if tabs[2] and tabs[2].setLabel then
-        tabs[2].setLabel((cur and cur.name or "Armour") .. " Set")
+    if tabs[1] and tabs[1].setLabel then
+        -- "Mortarplate Set" does not fit the narrower four-tab strip.
+        local n = (cur and cur.name) or "Armour"
+        tabs[1].setLabel(#n <= 7 and (n .. " Set") or n)
     end
 
     local n = #list
@@ -1000,6 +1004,14 @@ local function refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
     vend.piece, vend.seal, vend.mark = vend.piece or {}, vend.seal or {}, vend.mark or {}
     local honorArt = NS.HonorIcon and NS.HonorIcon() or nil
 
+    -- A seal showing only a rank has no coin after it, so at the pieces'
+    -- own column it would stop short of the grid's right edge and read as
+    -- inset against the rows above. Without a coin it runs to the edge.
+    local function valueEdge(cell, withCoin)
+        cell.cost:ClearAllPoints()
+        cell.cost:SetPoint("RIGHT", cell.button, "RIGHT", withCoin and -15 or -2, 0)
+    end
+
     -- A price with no coin to show simply goes without: a question mark
     -- beside a number would read as a cost nobody can identify.
     local function coin(holder, tex)
@@ -1080,6 +1092,7 @@ local function refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
             cell.label:SetText(EPIC .. s.slot .. R)
             cell.cost:SetText(GREEN .. "held" .. R)
             cell.costHolder:Hide()
+            valueEdge(cell, false)
         elseif locked then
             -- The rank is the only thing in the way, so it is the only thing
             -- the cell says. A price you cannot act on yet is noise; it is
@@ -1087,11 +1100,13 @@ local function refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
             cell.label:SetText(GREY .. s.slot .. R)
             cell.cost:SetText(RED .. "Rank " .. s.rank .. R)
             cell.costHolder:Hide()
+            valueEdge(cell, false)
         else
             -- The rank is behind you, so the price takes its place.
             cell.label:SetText(EPIC .. s.slot .. R)
             cell.cost:SetText((afford and GREEN or GOLD) .. comma(s.honor) .. R)
             coin(cell.costHolder, cell.costIcon)
+            valueEdge(cell, true)
         end
     end
 
@@ -1171,6 +1186,135 @@ end
 --------------------------------------------------------------------------
 -- Refresh
 --------------------------------------------------------------------------
+--------------------------------------------------------------------------
+-- Page four: the battlegrounds already behind you, newest first
+--------------------------------------------------------------------------
+local HIST_ROWS = 15
+local HONOUR_C  = "|cffea7183"   -- the colour honor is announced in
+
+local histPage = newPage(44 + HIST_ROWS * 17 + 8)
+pages[4] = histPage
+
+sectionHeader(histPage, "PREVIOUS INSTANCES", -6)
+
+-- Captions, so neither figure has to be guessed at.
+local histCaps = CreateFrame("Frame", nil, histPage)
+histCaps:SetPoint("TOPLEFT", 14, -26)
+histCaps:SetPoint("TOPRIGHT", -14, -26)
+setSize(histCaps, 1, 12)
+do
+    local where = text(histCaps, "GameFontDisableSmall")
+    where:SetPoint("LEFT", 20, 0)
+    where:SetText("Battleground")
+    local when = text(histCaps, "GameFontDisableSmall")
+    when:SetPoint("LEFT", 176, 0)
+    when:SetText("When")
+    local rank = text(histCaps, "GameFontDisableSmall", "RIGHT")
+    rank:SetPoint("RIGHT", -116, 0)
+    rank:SetText("Rank Points")
+    local honor = text(histCaps, "GameFontDisableSmall", "RIGHT")
+    honor:SetPoint("RIGHT", -15, 0)
+    honor:SetText("Honor")
+end
+
+local histRows = {}
+for i = 1, HIST_ROWS do
+    local y = -42 - (i - 1) * 17
+    local row = CreateFrame("Frame", nil, histPage)
+    row:SetPoint("TOPLEFT", 14, y)
+    row:SetPoint("TOPRIGHT", -14, y)
+    setSize(row, 1, 16)
+
+    -- Every other row tinted, so the eye holds its line across the width.
+    if i % 2 == 0 then bg(row, CARD) end
+
+    local holder, tex = framedIcon(row, 13)
+    holder:SetPoint("LEFT", 0, 0)
+
+    local zone = text(row, "GameFontHighlightSmall")
+    zone:SetPoint("LEFT", 20, 0)
+    zone:SetWidth(152)
+
+    local when = text(row, "GameFontDisableSmall")
+    when:SetPoint("LEFT", 176, 0)
+    when:SetWidth(58)
+
+    local rank = text(row, "GameFontHighlightSmall", "RIGHT")
+    rank:SetPoint("RIGHT", -116, 0)
+    rank:SetWidth(72)
+
+    -- The honor figure keeps its coin, as it does everywhere else.
+    local coinHolder, coinTex = framedIcon(row, 13)
+    coinHolder:SetPoint("RIGHT", 0, 0)
+
+    local honor = text(row, "GameFontHighlightSmall", "RIGHT")
+    honor:SetPoint("RIGHT", -15, 0)
+    honor:SetWidth(72)
+
+    row:Hide()
+    histRows[i] = { row = row, icon = tex, zone = zone, when = when,
+                    rank = rank, honor = honor, coin = coinHolder,
+                    coinIcon = coinTex }
+end
+
+local histEmpty = text(histPage, "GameFontDisableSmall", "CENTER")
+histEmpty:SetPoint("TOP", 0, -70)
+histEmpty:SetWidth(W - 40)
+histEmpty:SetText("No battlegrounds recorded yet")
+histEmpty:Hide()
+
+-- "4h ago" rather than a date: which run was which is the only question
+-- this column has to answer.
+local function ago(when)
+    if not when then return "" end
+    local secs = time() - when
+    if secs < 60 then return "just now" end
+    if secs < 3600 then return math.floor(secs / 60) .. "m ago" end
+    if secs < 86400 then return math.floor(secs / 3600) .. "h ago" end
+    return math.floor(secs / 86400) .. "d ago"
+end
+
+local function refreshHistory()
+    local db = NS.ensureDB()
+    local hist = db.history or {}
+    local vend = (NS.GetVendorArt and NS.GetVendorArt()) or {}
+    vend.mark = vend.mark or {}
+    local _, _, markArt = NS.GetMarks()
+    markArt = markArt or {}
+    local honorArt = NS.HonorIcon and NS.HonorIcon() or nil
+
+    if #hist == 0 then histEmpty:Show() else histEmpty:Hide() end
+
+    for i, cell in ipairs(histRows) do
+        local e = hist[i]
+        if not e then
+            cell.row:Hide()
+        else
+            cell.row:Show()
+            paint(cell.icon, tokenArt(NS.BG_BY_KEY[e.key or ""], markArt[e.key], vend), true)
+            cell.zone:SetText(WHITE .. (e.zone or "Unknown") .. R)
+            cell.when:SetText(GREY .. ago(e.when) .. R)
+
+            if e.noRank then
+                -- Alterac Valley awards none, so nothing was missed here.
+                cell.rank:SetText(GREY .. "none" .. R)
+            elseif e.rank then
+                cell.rank:SetText(GREEN .. "+" .. comma(e.rank) .. R)
+            else
+                cell.rank:SetText(GOLD .. "not read" .. R)
+            end
+
+            cell.honor:SetText(HONOUR_C .. "+" .. comma(e.honor or 0) .. R)
+            if honorArt then
+                cell.coinIcon:SetTexture(honorArt)
+                cell.coin:Show()
+            else
+                cell.coin:Hide()
+            end
+        end
+    end
+end
+
 function NS.Refresh()
     -- Events fire whether or not the window is up, and in a battleground they
     -- fire constantly. None of the work below is worth doing for a panel
@@ -1278,6 +1422,12 @@ function NS.Refresh()
         return
     end
 
+    if activeTab == 4 then
+        refreshHistory()
+        if NS.RefreshBar then NS.RefreshBar() end
+        return
+    end
+
     -- Both remaining pages want to know what is owned and what is held.
     local owned, ownedCount, pieceArt = NS.GetOwned()
     local marks, markNames, markArt = NS.GetMarks()
@@ -1292,7 +1442,7 @@ function NS.Refresh()
         end
     end
 
-    if activeTab == 1 then
+    if activeTab == 2 then
         refreshTracker(db, markArt, marks, need)
     else
         refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,

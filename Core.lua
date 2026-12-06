@@ -50,6 +50,15 @@ local function ensureDB()
         end
         db.version = 2
     end
+
+    if db.version < 3 then
+        -- The tabs were reordered, so a stored index now names a different
+        -- page. Opening where the addon chooses beats opening somewhere
+        -- the player never asked for.
+        db.ui.tab = nil
+        db.version = 3
+    end
+
     return db
 end
 NS.ensureDB = ensureDB
@@ -480,9 +489,6 @@ NS.populatePvPWindow = populatePvPWindow
 -- OnShow and the slash commands - and they pass true. Everything that merely
 -- wants to display a number reads what has already been found, or falls back
 -- to the cached figure, which is what it would show anyway.
--- The panel saves which set the player chose, so it needs the store too.
-NS.EnsureDB = ensureDB
-
 local lastHunt = 0
 local function ensureRankStrings(allowHunt)
     if rankFS and totalFS then return end
