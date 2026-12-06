@@ -1,0 +1,10 @@
+# WoW loads an addon only when its folder matches the .toc inside it, and
+# the packager would otherwise name the folder after the repository.
+package-as: SatinTracker
+
+# Project-page artwork and repository plumbing have no business in the
+# copy people download.
+ignore:
+    - media
+    - .gitattributes
+    - .gitignore
