@@ -733,6 +733,48 @@ local function gridCell(parent, index, yTop)
     return b, tex, label
 end
 
+-- Fills a tooltip from a link, and says whether anything came of it. A call
+-- that raises no error can still draw nothing - an item the client has not
+-- cached yet is the usual reason - and the caller needs to know, because the
+-- panel has something of its own to fall back on.
+local function tooltipLink(tip, link)
+    if not link then return false end
+    local before = tip:NumLines() or 0
+    if tip.SetHyperlink and pcall(tip.SetHyperlink, tip, link) then
+        return (tip:NumLines() or 0) > before
+    end
+    return false
+end
+
+-- The same from an item id. Which call does the work depends on how much of
+-- the modern item API this client carries, so a missing one is tried past
+-- rather than allowed to take the panel down.
+local function tooltipItem(tip, id)
+    if not id then return false end
+    if tip.SetItemByID then
+        local before = tip:NumLines() or 0
+        local ok = pcall(tip.SetItemByID, tip, id)
+        if ok and (tip:NumLines() or 0) > before then return true end
+    end
+    return tooltipLink(tip, "item:" .. id)
+end
+
+-- A link for a set piece, which the dressing room and the chat box both
+-- want. The client builds a proper one once the item is cached; until then
+-- the bare id reads as a link to both of them.
+local function pieceLink(p)
+    if not p.id then return nil end
+    local ok, link = pcall(function()
+        if _G.C_Item and C_Item.GetItemInfo then
+            return (select(2, C_Item.GetItemInfo(p.id)))
+        end
+        if _G.GetItemInfo then return (select(2, GetItemInfo(p.id))) end
+        return nil
+    end)
+    if ok and link then return link end
+    return "item:" .. p.id
+end
+
 local pieceCells = {}
 for i, p in ipairs(NS.SET) do
     local b, tex, label = gridCell(setPage, i, -74)
@@ -765,26 +807,51 @@ for i, p in ipairs(NS.SET) do
     b.piece = p
     b:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        local link = self.owned and GetInventoryItemLink("player", p.slotId) or nil
-        if link then
-            pcall(GameTooltip.SetHyperlink, GameTooltip, link)
-        else
-            -- The client may not have cached the item's name yet.
+
+        -- The piece the player is already wearing carries their own enchants
+        -- and is the truer tooltip, so it is preferred where there is one.
+        -- Otherwise the item speaks for itself, out of the client's own
+        -- database, which needs neither a vendor nor a copy in the bags.
+        local worn = self.owned and GetInventoryItemLink("player", p.slotId) or nil
+        local shown = tooltipLink(GameTooltip, worn)
+        if not shown then shown = tooltipItem(GameTooltip, p.id) end
+        if not shown then
+            -- The client has not cached the item yet. Name it and move on;
+            -- hovering again a moment later will have the real thing.
             GameTooltip:AddLine(p.name or p.label or p.slot)
             GameTooltip:AddDoubleLine("Slot", p.slot, 0.88, 0.80, 0.60, 1, 1, 1)
-            GameTooltip:AddDoubleLine("Honor", comma(p.honor), 0.88, 0.80, 0.60, 1, 1, 1)
-            local short = NS.BG_BY_KEY[p.mk] and NS.BG_BY_KEY[p.mk].short or p.mk
-            GameTooltip:AddDoubleLine("Marks", p.marks .. "  " .. short, 0.88, 0.80, 0.60, 1, 1, 1)
-            if self.owned then
-                GameTooltip:AddLine("Owned, but not worn right now", 0.56, 0.83, 0.49)
-            end
+        end
+
+        -- The price goes underneath either way. It is the reason this panel
+        -- exists, and the item's own tooltip never mentions it.
+        local short = NS.BG_BY_KEY[p.mk] and NS.BG_BY_KEY[p.mk].short or p.mk
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddDoubleLine("Honor", comma(p.honor), 0.88, 0.80, 0.60, 1, 1, 1)
+        GameTooltip:AddDoubleLine("Marks", p.marks .. "  " .. short, 0.88, 0.80, 0.60, 1, 1, 1)
+        if self.owned then
+            GameTooltip:AddLine("Owned, but not worn right now", 0.56, 0.83, 0.49)
+        end
+        if p.id then
+            GameTooltip:AddLine("Ctrl-click to try it on", 0.6, 0.58, 0.52)
         end
         GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    b:SetScript("OnClick", function()
-        local link = GetInventoryItemLink("player", p.slotId)
-        if link and _G.ChatEdit_InsertLink then pcall(ChatEdit_InsertLink, link) end
+    b:SetScript("OnClick", function(self)
+        local link = (self.owned and GetInventoryItemLink("player", p.slotId))
+                     or pieceLink(p)
+        if not link then return end
+        -- The interface's own modifiers, read through the player's bindings
+        -- rather than the keys named here: control for the dressing room,
+        -- shift for a link in chat.
+        local ok, handled = pcall(function()
+            return _G.HandleModifiedItemClick and HandleModifiedItemClick(link)
+        end)
+        if ok and handled then return end
+        if _G.IsControlKeyDown and IsControlKeyDown() and _G.DressUpItemLink then
+            if pcall(DressUpItemLink, link) then return end
+        end
+        if _G.ChatEdit_InsertLink then pcall(ChatEdit_InsertLink, link) end
     end)
     pieceCells[p.key] = { button = b, icon = tex, label = label, piece = p,
                           count = countFS, markIcon = markTex, markHolder = markHolder,
@@ -1343,7 +1410,13 @@ function NS.Refresh()
         GOLD, honor and comma(honor) or "not read", R))
 
     -- Where you stand.
-    if rankLevel then
+    if rankLevel == 0 then
+        -- Civilian is not rank nought: it is the state of having no rank.
+        nowRank:SetText(GOLD .. "Unranked" .. R
+            .. (remembered and (GREY .. " *" .. R) or ""))
+        nowName:SetText(WHITE .. (NS.RankName(0) or "") .. R)
+        nowBadge:Hide()
+    elseif rankLevel then
         nowRank:SetText(GOLD .. "Rank " .. rankLevel .. R
             .. (remembered and (GREY .. " *" .. R) or ""))
         nowName:SetText(WHITE .. (NS.RankName(rankLevel) or "") .. R)

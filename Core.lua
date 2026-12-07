@@ -51,6 +51,14 @@ local function ensureDB()
         db.version = 2
     end
 
+    if db.version < 4 then
+        -- The rank's number used to be read from any font string in the
+        -- interface, so another addon's "Rank 4 - something" could be stored
+        -- as the player's own. Forget it and read it again.
+        if db.rank then db.rank.level = nil end
+        db.version = 4
+    end
+
     if db.version < 3 then
         -- The tabs were reordered, so a stored index now names a different
         -- page. Opening where the addon chooses beats opening somewhere
@@ -195,6 +203,10 @@ NS.discoverCurrencies = discoverCurrencies
 -- Live references. Frames cannot be saved between sessions, so these are
 -- found again on demand; the PvP window may not exist until it is opened.
 local rankFS, totalFS, levelFS = nil, nil, nil
+-- The font string that says the player has no rank at all, which is a
+-- statement in its own right and not the same thing as nothing being read.
+local zeroFS = nil
+local ZERO_WORD = string.lower(NS.RANK_ZERO or "Civilian")
 local hooked = {}
 
 -- Pulls "605 / 1500" out of a line, ignoring thousands separators.
@@ -229,6 +241,10 @@ local function classify(rg)
         -- "Rank 5 - First Sergeant". The dash keeps the guild panel's
         -- "Rank 1:" lines out of this.
         if lt:find("^rank%s+%d+%s*[%-%–]") then return "level" end
+        -- A character who has never ranked has no such line at all: the
+        -- window states the absence in words, and those words are the only
+        -- evidence that the rank is zero rather than simply unread.
+        if lt == ZERO_WORD then return "zero" end
         return nil
     end)
     return ok and kind or nil
@@ -296,18 +312,67 @@ local function findRankStrings()
                     elseif kind == "rank" and not rankFS then
                         rankFS, db.rankFSOn = rg, frName
                         db.rankChain = db.rankChain or frameChain(fr)
-                    elseif kind == "level" and not levelFS then
-                        levelFS, db.levelFSOn = rg, frName
                     end
                 end
             end
         end
-        if rankFS and totalFS and levelFS then break end
+        if rankFS and totalFS then break end
         fr = EnumerateFrames(fr)
     end
     return seen
 end
 NS.findRankStrings = findRankStrings
+
+-- The rank's number and its title live in the same window as its figures, so
+-- the search for them starts at that window rather than at the interface.
+-- Swept globally, a line reading "Rank 4 - Senior Sergeant" in any other
+-- addon on screen was taken for the player's own rank.
+local lastLevelScan = 0
+local function findLevelStrings(force)
+    local db = ensureDB()
+    local now = (_G.GetTime and GetTime()) or 0
+    if (not force) and lastLevelScan > 0 and (now - lastLevelScan) < 5 then return end
+    lastLevelScan = now
+
+    -- The chain runs innermost first, so its last entry is the window.
+    local chain = db.rankChain
+    local name = (type(chain) == "table" and chain[#chain]) or db.rankWindow
+    local root = (type(name) == "string") and _G[name] or nil
+    if type(root) ~= "table" then return end
+
+    local foundLevel, foundZero, foundOn = nil, nil, nil
+    local budget = { n = 400 }
+    local function walk(fr, depth)
+        if depth > 7 or budget.n <= 0 or foundLevel then return end
+        budget.n = budget.n - 1
+        local okN, frName = pcall(fr.GetName, fr)
+        frName = (okN and frName) or "<unnamed>"
+        local ok, regions = pcall(function() return { fr:GetRegions() } end)
+        if ok and regions then
+            for _, rg in ipairs(regions) do
+                if rg and rg.GetObjectType and rg:GetObjectType() == "FontString" then
+                    local kind = classify(rg)
+                    if kind == "level" and not foundLevel then
+                        foundLevel, foundOn = rg, frName
+                    elseif kind == "zero" and not foundZero then
+                        foundZero = rg
+                    end
+                end
+            end
+        end
+        local okC, kids = pcall(function() return { fr:GetChildren() } end)
+        if okC and kids then
+            for _, kid in ipairs(kids) do walk(kid, depth + 1) end
+        end
+    end
+    pcall(walk, root, 0)
+
+    -- A sweep that found nothing leaves a good earlier reading alone; the
+    -- Civilian line is replaced either way, because its going is the news.
+    if foundLevel then levelFS, db.levelFSOn = foundLevel, foundOn end
+    zeroFS = foundZero
+end
+NS.findLevelStrings = findLevelStrings
 
 -- Checks one frame and its descendants, rather than the whole interface.
 -- Cheap enough to run once per candidate window.
@@ -491,7 +556,13 @@ NS.populatePvPWindow = populatePvPWindow
 -- to the cached figure, which is what it would show anyway.
 local lastHunt = 0
 local function ensureRankStrings(allowHunt)
-    if rankFS and totalFS then return end
+    if rankFS and totalFS then
+        -- The figures can be in hand before the number and the title are:
+        -- those are looked for in the window the figures came from, which is
+        -- only known once they have been found.
+        if allowHunt and not levelFS then findLevelStrings() end
+        return
+    end
     if not allowHunt then return end
     -- A floor under the hunt rate, so a burst of windows opening at once
     -- cannot stack several sweeps into one frame.
@@ -503,6 +574,7 @@ local function ensureRankStrings(allowHunt)
     -- Last resort, and the one that needs nothing from the player: show the
     -- window to itself for the length of a statement.
     if not (rankFS and totalFS) then conjureRankText() end
+    findLevelStrings(true)
 end
 
 -- Hooking the window's OnShow means the addon picks the strings up the moment
@@ -554,15 +626,26 @@ local function fsPair(fs)
     return nil
 end
 
--- "Rank 5 - First Sergeant" -> 5
+-- "Rank 5 - First Sergeant" -> 5, and the Civilian line -> 0.
 local function fsLevel()
-    if not levelFS then return nil end
-    local ok, n = pcall(function()
-        local t = levelFS:GetText()
-        if type(t) ~= "string" then return nil end
-        return tonumber(t:lower():match("^rank%s+(%d+)"))
-    end)
-    return ok and n or nil
+    if levelFS then
+        local ok, n = pcall(function()
+            local t = levelFS:GetText()
+            if type(t) ~= "string" then return nil end
+            return tonumber(t:lower():match("^rank%s+(%d+)"))
+        end)
+        if ok and n then return n end
+    end
+    if zeroFS then
+        -- Read afresh rather than remembered: the same font string carries
+        -- the real title the moment the character earns one.
+        local ok, isZero = pcall(function()
+            local t = zeroFS:GetText()
+            return type(t) == "string" and string.lower(t) == ZERO_WORD
+        end)
+        if ok and isZero then return 0 end
+    end
+    return nil
 end
 
 -- The cumulative figure, used for per-match differences. Deliberately returns
@@ -616,6 +699,7 @@ end
 -- runs off an event calls it.
 function NS.ReadRankNow()
     ensureRankStrings(true)
+    findLevelStrings(true)
     readRankTotal()
     readRankFull()
 end
@@ -1263,6 +1347,11 @@ local function reportRank()
         say(string.format("  Read from: %s / %s",
             tostring(db.rankFSOn or "?"), tostring(db.totalFSOn or "?")))
     end
+    findLevelStrings(true)
+    local lvl = fsLevel()
+    say(string.format("  Rank level: %s (from %s)",
+        tostring(lvl or "not read"),
+        (lvl == 0) and "the Civilian line" or tostring(db.levelFSOn or "?")))
     local r = db.rank
     if r and r.when then
         say(string.format("  Remembered: %s / %s, total %s, rank %s (%d min ago)",

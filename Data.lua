@@ -245,7 +245,13 @@ NS.RANKS = {
     },
 }
 
+-- Before the first rank the game calls you a Civilian. That is the absence
+-- of a rank rather than one of the fourteen, so it is kept out of the table
+-- above and answered here instead.
+NS.RANK_ZERO = "Civilian"
+
 function NS.RankName(level)
+    if level == 0 then return NS.RANK_ZERO end
     if type(level) ~= "number" or level < 1 or level > 14 then return nil end
     local side = "Horde"
     if _G.UnitFactionGroup then
