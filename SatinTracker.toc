@@ -3,6 +3,7 @@
 ## Notes: Rank Points and Honor earned per battleground, with progress toward your class's Premier set.
 ## Author: Jamoo
 ## Version: @project-version@
+## IconTexture: Interface\Icons\Spell_Holy_SealOfWisdom
 ## SavedVariablesPerCharacter: SatinTrackerCharDB
 
 Data.lua
