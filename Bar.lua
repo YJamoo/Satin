@@ -2,7 +2,7 @@ local ADDON, NS = ...
 
 -- A slim strip at the top of the screen:
 --     Rank 5  |  605 / 1,500  |  +25 last game
--- The fill behind it is the climb to the next rank.
+-- The fill behind it is the climb to the next rank. try
 
 local comma = NS.comma
 
