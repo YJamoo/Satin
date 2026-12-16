@@ -334,16 +334,39 @@ local function findLevelStrings(force)
     if (not force) and lastLevelScan > 0 and (now - lastLevelScan) < 5 then return end
     lastLevelScan = now
 
-    -- The chain runs innermost first, so its last entry is the window.
+    -- The chain runs innermost first and ends at UIParent, so taking its
+    -- last entry put the whole interface back in scope and let another
+    -- addon's "Rank 5 - First Sergeant" win again. Walk outwards only as
+    -- far as a frame that names itself part of the PvP window, and settle
+    -- for the font string's own frame when none of them does.
     local chain = db.rankChain
-    local name = (type(chain) == "table" and chain[#chain]) or db.rankWindow
+    local name = nil
+    if type(chain) == "table" and #chain > 0 then
+        for i = #chain, 1, -1 do
+            local n = chain[i]
+            if type(n) == "string" then
+                local lk = string.lower(n)
+                if lk:find("pvp") or lk:find("rank") or lk:find("honor")
+                   or lk:find("season") then
+                    name = n
+                    break
+                end
+            end
+        end
+        name = name or chain[1]
+    end
+    name = name or db.rankWindow
     local root = (type(name) == "string") and _G[name] or nil
     if type(root) ~= "table" then return end
+    db.levelRoot = name
 
     local foundLevel, foundZero, foundOn = nil, nil, nil
     local budget = { n = 400 }
     local function walk(fr, depth)
         if depth > 7 or budget.n <= 0 or foundLevel then return end
+        -- This addon prints a rank of its own. Reading that back would make
+        -- whatever it last displayed look like a fresh reading.
+        if isOwnFrame(fr) then return end
         budget.n = budget.n - 1
         local okN, frName = pcall(fr.GetName, fr)
         frName = (okN and frName) or "<unnamed>"
@@ -634,7 +657,7 @@ local function fsLevel()
             if type(t) ~= "string" then return nil end
             return tonumber(t:lower():match("^rank%s+(%d+)"))
         end)
-        if ok and n then return n end
+        if ok and n and n >= 1 and n <= 14 then return n end
     end
     if zeroFS then
         -- Read afresh rather than remembered: the same font string carries
@@ -742,16 +765,27 @@ end
 -- changes; the few seconds' life is only a backstop for a change that fires
 -- no event at all.
 local invHave, invIcons, invWhen = nil, nil, 0
+-- The same scan keyed by item id, which is the half that answers
+-- before the server has told the client what anything is called.
+local invById, invIconById = nil, nil
 
 local function invalidateInventory()
     invHave, invIcons, invWhen = nil, nil, 0
+    invById, invIconById = nil, nil
 end
 NS.invalidateInventory = invalidateInventory
 
 local function collectInventory()
     local now = (_G.GetTime and GetTime()) or 0
-    if invHave and (now - invWhen) < 5 then return invHave, invIcons end
+    if invHave and (now - invWhen) < 5 then
+        return invHave, invIcons, invById, invIconById
+    end
     local have, icons = {}, {}
+    -- The same contents again, keyed by item id. A link carries its id
+    -- whether or not the client has heard of the item yet, where the name
+    -- in it is filled in from the server and is missing for the first
+    -- seconds of a session.
+    local haveId, iconsById = {}, {}
     for bag = 0, 4 do
         local slots = GetNumSlots and GetNumSlots(bag) or 0
         for slot = 1, slots do
@@ -762,18 +796,31 @@ local function collectInventory()
                     have[name] = (have[name] or 0) + (count or 1)
                     if icon then icons[name] = icon end
                 end
+                local id = tonumber(link:match("item:(%d+)"))
+                if id then
+                    haveId[id] = (haveId[id] or 0) + (count or 1)
+                    if icon then iconsById[id] = icon end
+                end
             end
         end
     end
     for _, p in ipairs(NS.SET) do
-        local link = GetInventoryItemLink("player", p.slotId)
-        if link then
-            local name = link:match("%[(.-)%]")
-            if name then have[name] = math.max(have[name] or 0, 1) end
+        -- Worn pieces, by id. This call answers from the character's own
+        -- equipment and needs nothing fetched.
+        local id = nil
+        if _G.GetInventoryItemID then
+            local ok, got = pcall(GetInventoryItemID, "player", p.slotId)
+            if ok and got then id = got end
         end
+        if not id then
+            local link = GetInventoryItemLink("player", p.slotId)
+            if link then id = tonumber(link:match("item:(%d+)")) end
+        end
+        if id then haveId[id] = math.max(haveId[id] or 0, 1) end
     end
-    invHave, invIcons, invWhen = have, icons, now
-    return have, icons
+    invHave, invIcons, invById, invIconById, invWhen =
+        have, icons, haveId, iconsById, now
+    return have, icons, haveId, iconsById
 end
 
 function NS.GetMarks()
@@ -795,15 +842,15 @@ function NS.GetMarks()
 end
 
 function NS.GetOwned()
-    local have, icons = collectInventory()
+    local _, _, haveId, iconsById = collectInventory()
     local owned, count, art = {}, 0, {}
     for _, p in ipairs(NS.SET) do
-        if have[p.name] then
+        if p.id and haveId[p.id] then
             owned[p.key] = true
             count = count + 1
             -- The piece's own picture, for one sitting in a bag rather than
             -- worn, where the character sheet has nothing to offer.
-            if icons[p.name] then art[p.key] = icons[p.name] end
+            if iconsById[p.id] then art[p.key] = iconsById[p.id] end
         end
     end
     return owned, count, art
@@ -1352,6 +1399,7 @@ local function reportRank()
     say(string.format("  Rank level: %s (from %s)",
         tostring(lvl or "not read"),
         (lvl == 0) and "the Civilian line" or tostring(db.levelFSOn or "?")))
+    say("  Searched under: " .. tostring(db.levelRoot or "?"))
     local r = db.rank
     if r and r.when then
         say(string.format("  Remembered: %s / %s, total %s, rank %s (%d min ago)",
