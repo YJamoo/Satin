@@ -2,6 +2,11 @@
 # the packager would otherwise name the folder after the repository.
 package-as: SatinTracker
 
+# Without this the packager builds the release notes out of the raw git log,
+# which publishes the commit author lines, email addresses and all, on the
+# project's public file page.
+manual-changelog: CHANGELOG.md
+
 # Project-page artwork and repository plumbing have no business in the
 # copy people download.
 ignore:
