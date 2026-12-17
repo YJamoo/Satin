@@ -210,8 +210,22 @@ local ZERO_WORD = string.lower(NS.RANK_ZERO or "Civilian")
 local hooked = {}
 
 -- Pulls "605 / 1500" out of a line, ignoring thousands separators.
+-- Colour reaches the screen two ways here: the old |cAARRGGBB, and a newer
+-- |cnNAMED_COLOR: form this client uses for the very lines being read. Both
+-- sit between a label and its figures, and both carry letters and digits of
+-- their own, so neither can be left in before a line is matched or parsed.
+local function stripColour(s)
+    if type(s) ~= "string" then return s end
+    s = s:gsub("|[cC][nN][^:|]*:", "")
+    s = s:gsub("|[cC]%x%x%x%x%x%x%x%x", "")
+    s = s:gsub("|[rR]", "")
+    return s
+end
+NS.stripColour = stripColour
+
 local function parsePair(s)
     if type(s) ~= "string" then return nil end
+    s = stripColour(s)
     local a, b = s:match("([%d][%d,%.%s]*)%s*/%s*([%d][%d,%.%s]*)")
     if not a then return nil end
     a = tonumber((a:gsub("[^%d]", "")))
@@ -229,35 +243,99 @@ NS.parsePair = parsePair
 -- the read. So every operation that touches the text happens inside this
 -- pcall, and a secret string simply fails it and is skipped.
 local function classify(rg)
-    local ok, kind = pcall(function()
+    local ok, kind, strict = pcall(function()
         local t = rg:GetText()
-        if type(t) ~= "string" or t == "" then return nil end
-        local lt = t:lower()
+        if type(t) ~= "string" or t == "" then return nil, false end
+        -- Colours sit between the label and its figures in the window's own
+        -- lines, so they come out before anything is matched against them.
+        local lt = string.lower(stripColour(t))
         if parsePair(t) then
-            if lt:find("total rank progress") then return "total" end
-            if lt:find("rank point") then return "rank" end
-            return nil
+            -- The window writes a label and its figures as one line, the
+            -- label first and nothing between: "Rank Points: 1465 / 1950".
+            -- Words in between mean this is a line *about* the figures
+            -- rather than the figures themselves -- this addon's own
+            -- reporting, for one, which reads "Rank Points line: 1,330 /
+            -- 1,950" and is otherwise indistinguishable from its source.
+            if lt:find("total rank progress%s*:?%s*%d") then return "total", true end
+            if lt:find("rank%s+points?%s*:?%s*%d") then return "rank", true end
+            if lt:find("total rank progress") then return "total", false end
+            if lt:find("rank point") then return "rank", false end
+            return nil, false
         end
         -- "Rank 5 - First Sergeant". The dash keeps the guild panel's
         -- "Rank 1:" lines out of this.
-        if lt:find("^rank%s+%d+%s*[%-%–]") then return "level" end
+        if lt:find("^rank%s+%d+%s*[%-%–]") then return "level", false end
         -- A character who has never ranked has no such line at all: the
         -- window states the absence in words, and those words are the only
         -- evidence that the rank is zero rather than simply unread.
         if lt == ZERO_WORD then return "zero" end
-        return nil
+        return nil, false
     end)
-    return ok and kind or nil
+    if not ok then return nil, false end
+    return kind, strict
 end
 
 -- This addon's own window shows the words "Rank Points" beside a number, so
 -- without this it reads its own display back and reports whatever it last
 -- printed. Its frames are skipped everywhere font strings are searched.
 local function isOwnFrame(fr)
-    local ok, n = pcall(fr.GetName, fr)
-    return ok and type(n) == "string" and n:find("^SatinTracker") ~= nil
+    -- Up the parents as well as the frame itself: this addon's own font
+    -- strings sit on unnamed children, which carry no name to match on, and
+    -- only their ancestors say whose they are.
+    local guard = 0
+    while fr and guard < 12 do
+        guard = guard + 1
+        local ok, n = pcall(fr.GetName, fr)
+        if ok and type(n) == "string" and n:find("^SatinTracker") then
+            return true
+        end
+        local okP, parent = pcall(fr.GetParent, fr)
+        if not okP then return false end
+        fr = parent
+    end
+    return false
 end
 NS.isOwnFrame = isOwnFrame
+
+-- Chat windows, tooltips and message frames hold font strings whose text is
+-- whatever last passed through them, and those rows are reused as they
+-- scroll. A line of this addon's own reporting -- "Rank Points line:
+-- 1,330 / 1,950" -- reads exactly like the window it was quoting, so it can
+-- be mistaken for the source, and the row it sits on then becomes whatever
+-- scrolls in behind it. Nothing in any of them is worth reading.
+local function isRecycledText(fr)
+    local okT, kind = pcall(fr.GetObjectType, fr)
+    if okT and (kind == "ScrollingMessageFrame" or kind == "GameTooltip") then
+        return true
+    end
+    local okN, n = pcall(fr.GetName, fr)
+    if okN and type(n) == "string" and n ~= "" then
+        local l = string.lower(n)
+        if l:find("chat") or l:find("tooltip") or l:find("message")
+           or l:find("combatlog") then
+            return true
+        end
+    end
+    return false
+end
+NS.isRecycledText = isRecycledText
+
+-- The real figures live inside the PvP window, so a candidate found under a
+-- frame of that window is believed over one found loose in the interface.
+local function underPvP(fr)
+    local guard = 0
+    while fr and guard < 12 do
+        guard = guard + 1
+        local ok, n = pcall(fr.GetName, fr)
+        if ok and type(n) == "string" and string.lower(n):find("pvp") then
+            return true
+        end
+        local okP, parent = pcall(fr.GetParent, fr)
+        if not okP then return false end
+        fr = parent
+    end
+    return false
+end
 
 -- Keeps the last good reading, so the window still shows a figure during a
 -- session where the PvP window has not been opened yet.
@@ -289,36 +367,69 @@ end
 
 -- Walks every frame looking for the lines the PvP window shows.
 -- "Total Rank Progress" is the valuable one: it never resets on a rank up.
-local function findRankStrings()
+local function findRankStrings(collect)
     rankFS, totalFS, levelFS = nil, nil, nil
     if not _G.EnumerateFrames then return 0 end
     local db = ensureDB()
     local fr, seen = EnumerateFrames(), 0
+    local best = {}
+    local found = collect and {} or nil
     while fr and seen < 20000 do
         seen = seen + 1
         local ok, regions = false, nil
-        if not isOwnFrame(fr) then
+        if not isOwnFrame(fr) and not isRecycledText(fr) then
             ok, regions = pcall(function() return { fr:GetRegions() } end)
         end
         if ok and regions then
             local okN, frName = pcall(fr.GetName, fr)
             frName = (okN and frName) or "<unnamed>"
+            local inPvP = underPvP(fr)
             for _, rg in ipairs(regions) do
                 if rg and rg.GetObjectType and rg:GetObjectType() == "FontString" then
-                    local kind = classify(rg)
-                    if kind == "total" and not totalFS then
-                        totalFS, db.totalFSOn = rg, frName
-                        db.rankChain = frameChain(fr)
-                    elseif kind == "rank" and not rankFS then
-                        rankFS, db.rankFSOn = rg, frName
-                        db.rankChain = db.rankChain or frameChain(fr)
+                    local kind, strict = classify(rg)
+                    if kind == "total" or kind == "rank" then
+                        -- Scored rather than taken first come: a line that
+                        -- reads like the window's own, inside the window,
+                        -- beats one that only half resembles it somewhere
+                        -- else on screen.
+                        local score = (strict and 4 or 0) + (inPvP and 2 or 0)
+                        if found then
+                            local okT, txt = pcall(rg.GetText, rg)
+                            found[#found + 1] = {
+                                kind = kind, name = frName, pvp = inPvP,
+                                strict = strict, score = score,
+                                text = (okT and type(txt) == "string") and txt or "",
+                            }
+                        end
+                        local cur = best[kind]
+                        if (not cur) or score > cur.score then
+                            best[kind] = { fs = rg, name = frName,
+                                           frame = fr, score = score }
+                        end
                     end
                 end
             end
         end
-        if rankFS and totalFS then break end
+        -- A full sweep when collecting, so the report shows every candidate
+        -- and not merely the ones found before the first good pair. The
+        -- sweep also runs on until a line scores full marks, since a better
+        -- one further along is the whole point of scoring them.
+        if not found and best.rank and best.total
+           and best.rank.score >= 6 and best.total.score >= 6 then
+            break
+        end
         fr = EnumerateFrames(fr)
     end
+    local rk, tt = best.rank, best.total
+    if rk then
+        rankFS, db.rankFSOn = rk.fs, rk.name
+        db.rankChain = frameChain(rk.frame)
+    end
+    if tt then
+        totalFS, db.totalFSOn = tt.fs, tt.name
+        if not db.rankChain then db.rankChain = frameChain(tt.frame) end
+    end
+    NS.lastRankCandidates = found
     return seen
 end
 NS.findRankStrings = findRankStrings
@@ -405,7 +516,10 @@ local function scanTree(fr, depth, budget)
     local db = ensureDB()
     local okN, frName = pcall(fr.GetName, fr)
     frName = (okN and frName) or "<unnamed>"
-    local ok, regions = pcall(function() return { fr:GetRegions() } end)
+    local ok, regions = false, nil
+    if not isOwnFrame(fr) and not isRecycledText(fr) then
+        ok, regions = pcall(function() return { fr:GetRegions() } end)
+    end
     if ok and regions then
         for _, rg in ipairs(regions) do
             if rg and rg.GetObjectType and rg:GetObjectType() == "FontString" then
@@ -1484,7 +1598,7 @@ end
 local function reportRank()
     local db = ensureDB()
     local ran, found, poked = populatePvPWindow()
-    local seen = findRankStrings()
+    local seen = findRankStrings(true)
     say(string.format("--- rank points --- (searched %d frames)", seen))
 
     local rp, rpMax = fsPair(rankFS)
@@ -1516,6 +1630,26 @@ local function reportRank()
     local given, givenMax, givenLvl = readRankFull()
     say(string.format("  Handed to the panel and strip: |cff55d6a0%s / %s|r, rank %s",
         comma(given or 0), comma(givenMax or 0), tostring(givenLvl or "?")))
+
+    -- Every line on screen that reads like one of these figures. More than
+    -- one means the wrong one can be picked, and the one inside the PvP
+    -- window is the only one worth reading.
+    local cands = NS.lastRankCandidates
+    if type(cands) == "table" and #cands > 0 then
+        say(string.format("  %d line(s) on screen look like this:", #cands))
+        for i = 1, math.min(#cands, 8) do
+            local c = cands[i]
+            local t = stripColour(tostring(c.text or ""))
+            if string.len(t) > 46 then t = string.sub(t, 1, 46) .. "..." end
+            t = t:gsub("|", "||")
+            say(string.format("    %s %s %s  %s  (%s)",
+                c.pvp and "|cff55d6a0[PvP]|r" or "|cffea7183[other]|r",
+                c.strict and "|cff55d6a0[labelled]|r" or "|cffea7183[loose]|r",
+                c.kind, t, tostring(c.name)))
+        end
+    else
+        say("  No lines on screen look like these figures.")
+    end
 
     -- Only when something is missing: on a good read the 124-frame dump is
     -- noise that scrolls the useful lines away.

@@ -1,5 +1,9 @@
 # Satin Tracker
 
+## 1.3.1
+
+Calc fix
+
 ## 1.3.0
 
 A settings page, reached by the cog beside the close button. The theme, the
