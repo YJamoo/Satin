@@ -494,22 +494,28 @@ end
 -- leaving three pages' worth of empty panel on screen.
 --------------------------------------------------------------------------
 local pages, tabs = {}, {}
+-- Every page, in creation order, so they can all be re-hung when a row of
+-- the band above them is hidden. pageTop is where they hang from.
+local pageList = {}
+local pageTop = PAGE_TOP
+local SETTINGS_TAB = 5
 local activeTab = 1
 local selectTab
 
 local function newPage(height)
     local p = CreateFrame("Frame", nil, f)
-    p:SetPoint("TOPLEFT", 0, PAGE_TOP)
-    p:SetPoint("TOPRIGHT", 0, PAGE_TOP)
+    p:SetPoint("TOPLEFT", 0, pageTop)
+    p:SetPoint("TOPRIGHT", 0, pageTop)
     p:SetHeight(height)
     p.height = height
     p:Hide()
+    pageList[#pageList + 1] = p
     return p
 end
 
 local function applyHeight()
     local page = pages[activeTab]
-    local h = -PAGE_TOP + ((page and page.height) or 280) + FOOT
+    local h = -pageTop + ((page and page.height) or 280) + FOOT
     -- The top left corner is pinned first, so the window grows downwards
     -- instead of about its centre.
     local left, top = f:GetLeft(), f:GetTop()
@@ -1447,6 +1453,300 @@ local HONOUR_C  = "|cffea7183"   -- the colour honor is announced in
 local histPage = newPage(44 + HIST_ROWS * 17 + 8)
 pages[4] = histPage
 
+--------------------------------------------------------------------------
+-- Page five: settings.  Reached by the cog rather than by a tab, so the
+-- four that matter keep the full width of the row.
+--------------------------------------------------------------------------
+
+-- A box that is either ticked or not, with its label beside it. The getter
+-- and setter are passed in so the control holds no state of its own and
+-- can simply be asked to read itself again.
+local function checkbox(parent, x, y, label, get, set)
+    local b = CreateFrame("Button", nil, parent)
+    setSize(b, 16, 16)
+    b:SetPoint("TOPLEFT", x, y)
+    bg(b, CARD)
+    border(b, tint(EDGE, 0.6))
+
+    local tick = b:CreateTexture(nil, "ARTWORK")
+    solid(tick, tint(ACCENT, 1))
+    tick:SetPoint("TOPLEFT", 3, -3)
+    tick:SetPoint("BOTTOMRIGHT", -3, 3)
+
+    local fs = text(b, "GameFontHighlightSmall")
+    fs:SetPoint("LEFT", b, "RIGHT", 8, 0)
+
+    b.update = function()
+        if get() then tick:Show() else tick:Hide() end
+        fs:SetText(WHITE .. label .. R)
+    end
+    b:SetScript("OnClick", function()
+        set(not get())
+        b.update()
+    end)
+    b:SetScript("OnEnter", function() fs:SetText(GOLD .. label .. R) end)
+    b:SetScript("OnLeave", function() fs:SetText(WHITE .. label .. R) end)
+    b.update()
+    return b
+end
+
+-- A track you press anywhere along and then drag. No thumb: the filled
+-- part is the reading, which is the same way every other bar in this panel
+-- says what it is worth.
+local function slider(parent, x, y, width, label, lo, hi, step, get, set, fmt)
+    local holder = CreateFrame("Frame", nil, parent)
+    setSize(holder, width, 30)
+    holder:SetPoint("TOPLEFT", x, y)
+
+    local name = text(holder, "GameFontHighlightSmall")
+    name:SetPoint("TOPLEFT", 0, 0)
+    local val = text(holder, "GameFontHighlightSmall", "RIGHT")
+    val:SetPoint("TOPRIGHT", 0, 0)
+
+    local track = CreateFrame("Frame", nil, holder)
+    track:SetPoint("BOTTOMLEFT", 0, 2)
+    setSize(track, width, 9)
+    bg(track, TROUGH)
+    border(track, tint(EDGE, 0.6))
+    track:EnableMouse(true)
+
+    local fillTex = track:CreateTexture(nil, "ARTWORK")
+    solid(fillTex, tint(ACCENT, 0.9))
+    fillTex:SetPoint("TOPLEFT", 1, -1)
+    fillTex:SetPoint("BOTTOMLEFT", 1, 1)
+    fillTex:SetWidth(1)
+
+    local function update()
+        local v = get() or lo
+        local fr = (hi > lo) and ((v - lo) / (hi - lo)) or 0
+        if fr < 0 then fr = 0 elseif fr > 1 then fr = 1 end
+        fillTex:SetWidth(math.max(1, (width - 2) * fr))
+        name:SetText(WHITE .. label .. R)
+        val:SetText(GOLD .. string.format(fmt or "%d", v) .. R)
+    end
+    holder.update = update
+
+    -- Where along the track the cursor is, in the track's own coordinates.
+    local function fromCursor()
+        local scale = track:GetEffectiveScale()
+        local left, w = track:GetLeft(), track:GetWidth()
+        if not scale or scale == 0 or not left or not w or w <= 0 then return end
+        local fr = ((GetCursorPosition() / scale) - left) / w
+        if fr < 0 then fr = 0 elseif fr > 1 then fr = 1 end
+        local v = lo + fr * (hi - lo)
+        if step and step > 0 then
+            v = lo + math.floor(((v - lo) / step) + 0.5) * step
+        end
+        set(v)
+        update()
+    end
+
+    track:SetScript("OnMouseDown", function(self)
+        fromCursor()
+        -- Watched rather than waited on, because the button can be let go
+        -- anywhere on screen and the mouse-up would never reach this frame.
+        self:SetScript("OnUpdate", function(sf)
+            if not (IsMouseButtonDown and IsMouseButtonDown("LeftButton")) then
+                sf:SetScript("OnUpdate", nil)
+                return
+            end
+            fromCursor()
+        end)
+    end)
+    track:SetScript("OnMouseUp", function(self) self:SetScript("OnUpdate", nil) end)
+
+    update()
+    return holder
+end
+
+local settingsPage = newPage(316)
+pages[SETTINGS_TAB] = settingsPage
+
+local settingsControls = {}
+local function remember(c) settingsControls[#settingsControls + 1] = c return c end
+
+sectionHeader(settingsPage, "APPEARANCE", -4)
+
+-- The themes, each as a sample of itself with its name beside it.
+local themeButtons = {}
+do
+    local order = NS.THEME_ORDER or {}
+    local count = #order
+    local gap = 3
+    local bw = math.floor((W - 28 - gap * math.max(0, count - 1)) / math.max(1, count))
+    for i = 1, count do
+        local key = order[i]
+        local th = NS.THEMES and NS.THEMES[key]
+        if th then
+            local b = CreateFrame("Button", nil, settingsPage)
+            setSize(b, bw, 22)
+            b:SetPoint("TOPLEFT", 14 + (i - 1) * (bw + gap), -32)
+            local cardTex = bg(b, CARD)
+            border(b, tint(EDGE, 0.5))
+
+            local sw = b:CreateTexture(nil, "ARTWORK")
+            local sf = th.surface
+            solid(sw, { sf.panel[1], sf.panel[2], sf.panel[3], 1 })
+            sw:SetPoint("LEFT", 4, 0)
+            setSize(sw, 12, 12)
+
+            local pip = b:CreateTexture(nil, "OVERLAY")
+            solid(pip, { th.accent[1], th.accent[2], th.accent[3], 1 })
+            pip:SetPoint("TOPLEFT", sw, "TOPLEFT", 3, -3)
+            pip:SetPoint("BOTTOMRIGHT", sw, "BOTTOMRIGHT", -3, 3)
+
+            local fs = text(b, "GameFontHighlightSmall")
+            fs:SetPoint("LEFT", sw, "RIGHT", 5, 0)
+
+            b.themeKey, b.label, b.card = key, fs, cardTex
+            b:SetScript("OnClick", function()
+                if NS.ApplyTheme then NS.ApplyTheme(key) end
+            end)
+            b:SetScript("OnEnter", function(self)
+                solid(self.card, CARD_UP)
+                GameTooltip:SetOwner(self, "ANCHOR_TOP")
+                GameTooltip:AddLine(th.label or key, 1, 1, 1)
+                if th.note then
+                    GameTooltip:AddLine(th.note, 0.6, 0.58, 0.52, true)
+                end
+                GameTooltip:Show()
+            end)
+            b:SetScript("OnLeave", function(self)
+                solid(self.card, CARD)
+                GameTooltip:Hide()
+            end)
+            themeButtons[#themeButtons + 1] = b
+        end
+    end
+end
+
+local function refreshThemeButtons()
+    local cur = (NS.ActiveTheme and NS.ActiveTheme()) or NS.THEME_DEFAULT
+    for _, b in ipairs(themeButtons) do
+        local on = (b.themeKey == cur)
+        b.label:SetText((on and GOLD or GREY) .. (NS.THEMES[b.themeKey].label
+            or b.themeKey) .. R)
+        b:SetAlpha(on and 1 or 0.65)
+    end
+end
+
+--------------------------------------------------------------------------
+sectionHeader(settingsPage, "TOP BAR", -70)
+
+remember(checkbox(settingsPage, 16, -98, "Show the strip at the top of the screen",
+    function()
+        local db = NS.ensureDB()
+        return not db.ui.barHide
+    end,
+    function(on) if NS.SetBarShown then NS.SetBarShown(on and true or false) end end))
+
+remember(slider(settingsPage, 16, -126, 200, "Scale", 0.5, 2.5, 0.05,
+    function()
+        local sc = NS.BarSize and NS.BarSize() or 1
+        return sc
+    end,
+    function(v) if NS.SetBarScale then NS.SetBarScale(v) end end, "%.2f"))
+
+remember(slider(settingsPage, 244, -126, 200, "Width", 160, 1200, 10,
+    function()
+        if not NS.BarSize then return 440 end
+        local _, w = NS.BarSize()
+        return w or 440
+    end,
+    function(v) if NS.SetBarWidth then NS.SetBarWidth(v) end end, "%d"))
+
+--------------------------------------------------------------------------
+sectionHeader(settingsPage, "PANEL", -176)
+
+remember(checkbox(settingsPage, 16, -204, "Show the minimap button",
+    function()
+        local db = NS.ensureDB()
+        return not db.ui.minimapHide
+    end,
+    function(on)
+        if NS.SetMinimapShown then NS.SetMinimapShown(on and true or false) end
+    end))
+
+-- Hiding the lower band is not only a matter of not drawing it: the pages
+-- beneath hang from a point that has to come up with it.
+local rankRowsState = nil
+local function applyRankRows(force)
+    local db = NS.ensureDB()
+    local hide = db.ui.hideTotal and true or false
+    if (not force) and hide == rankRowsState then return end
+    rankRowsState = hide
+
+    local function vis(w, show)
+        if not w then return end
+        if show then w:Show() else w:Hide() end
+    end
+    vis(totalTitle, not hide)
+    vis(spanStart, not hide)
+    vis(spanEnd, not hide)
+    vis(totalBar and totalBar.back, not hide)
+
+    pageTop = PAGE_TOP + (hide and 48 or 0)
+    for _, p in ipairs(pageList) do
+        p:ClearAllPoints()
+        p:SetPoint("TOPLEFT", 0, pageTop)
+        p:SetPoint("TOPRIGHT", 0, pageTop)
+    end
+    applyHeight()
+end
+NS.ApplyRankRows = applyRankRows
+
+remember(checkbox(settingsPage, 16, -228, "Show the total rank progress bar",
+    function()
+        local db = NS.ensureDB()
+        return not db.ui.hideTotal
+    end,
+    function(on)
+        NS.ensureDB().ui.hideTotal = (not on) or nil
+        applyRankRows()
+    end))
+
+--------------------------------------------------------------------------
+local settingsNote = text(settingsPage, "GameFontDisableSmall")
+settingsNote:SetPoint("TOPLEFT", 16, -264)
+
+local function refreshSettings()
+    for _, c in ipairs(settingsControls) do
+        if c.update then c.update() end
+    end
+    refreshThemeButtons()
+    settingsNote:SetText(GREY
+        .. "Every one of these is kept for this character alone." .. R)
+end
+
+-- The cog, beside the close button. Built here rather than up with the
+-- title bar because it needs the page machinery that is defined below it.
+local cog = CreateFrame("Button", nil, title)
+setSize(cog, 18, 18)
+cog:SetPoint("RIGHT", close, "LEFT", -3, 0)
+bg(cog, CARD)
+border(cog, tint(EDGE, 0.6))
+local cogTex = cog:CreateTexture(nil, "ARTWORK")
+cogTex:SetPoint("TOPLEFT", 2, -2)
+cogTex:SetPoint("BOTTOMRIGHT", -2, 2)
+cogTex:SetTexture("Interface\\Icons\\Trade_Engineering")
+-- Icons carry a border of their own that looks like grime at this size.
+pcall(cogTex.SetTexCoord, cogTex, 0.08, 0.92, 0.08, 0.92)
+
+cog:SetScript("OnClick", function()
+    if activeTab == SETTINGS_TAB then
+        selectTab(NS.ensureDB().ui.tab or 1)
+    else
+        selectTab(SETTINGS_TAB)
+    end
+end)
+cog:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:AddLine("Settings", 1, 1, 1)
+    GameTooltip:Show()
+end)
+cog:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+
 sectionHeader(histPage, "PREVIOUS INSTANCES", -6)
 
 -- Captions, so neither figure has to be guessed at.
@@ -1577,6 +1877,8 @@ function NS.Refresh()
         if NS.ThemeBar then NS.ThemeBar() end
     end
     refreshSwatches()
+    -- Cheap: it does nothing at all unless the choice has changed.
+    applyRankRows()
 
     -- Events fire whether or not the window is up, and in a battleground they
     -- fire constantly. None of the work below is worth doing for a panel
@@ -1684,6 +1986,12 @@ function NS.Refresh()
         spanEnd:SetText(GREY .. "Rank 14" .. R)
     end
 
+    if activeTab == SETTINGS_TAB then
+        refreshSettings()
+        if NS.RefreshBar then NS.RefreshBar() end
+        return
+    end
+
     if activeTab == 3 then
         refreshRep()
         if NS.RefreshBar then NS.RefreshBar() end
@@ -1724,9 +2032,13 @@ selectTab = function(index)
     activeTab = index
     for n, page in ipairs(pages) do
         if n == index then page:Show() else page:Hide() end
-        tabs[n].setActive(n == index)
+        -- The settings page is reached by the cog rather than by a tab, so
+        -- while it is up the tab row simply shows none of its four as
+        -- current and there is no fifth button to set.
+        if tabs[n] then tabs[n].setActive(n == index) end
     end
-    NS.ensureDB().ui.tab = index
+    -- Somewhere you visit, not somewhere to come back to next login.
+    if index ~= SETTINGS_TAB then NS.ensureDB().ui.tab = index end
     applyHeight()
     NS.Refresh()
 end

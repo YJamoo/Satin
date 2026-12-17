@@ -1,5 +1,25 @@
 # Satin Tracker
 
+## 1.3.0
+
+A settings page, reached by the cog beside the close button. The theme, the
+strip at the top of the screen, the minimap button and the total rank
+progress bar are all set from there, with tickboxes and with tracks you
+press and drag.
+
+The strip can be sized. Scale takes the whole of it, lettering included;
+width changes only how far it spans. Both are kept for the character you
+set them on, and /satin bar scale, width and reset do the same from the
+chat line.
+
+Turning off the total rank progress bar closes the space it leaves rather
+than holding it open, lifting the pages beneath.
+
+Two repairs to the strip: the dividers between its figures are drawn as
+dividers rather than printed as the characters meant to make them, and the
+rank insignia take their size from the strip, so they sit clear of its
+borders at any scale.
+
 ## 1.2.0
 
 Five themes to draw the window in. Satin is the warm gold it has always

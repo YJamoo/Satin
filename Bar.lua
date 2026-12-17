@@ -107,9 +107,16 @@ local top = CreateFrame("Frame", nil, bar)
 top:SetAllPoints(bar)
 top:SetFrameLevel(fill:GetFrameLevel() + 2)
 
+-- Taken from the strip's height rather than set by hand, so the insignia
+-- keep the same air above and below them whatever the strip is doing. At
+-- the usual height this is a little smaller than it used to be, which is
+-- what stops them reading as though they are pressing on the borders.
+local BADGE = math.max(10, HEIGHT - 8)
+
 local function badge(point, xOff)
     local tex = top:CreateTexture(nil, "ARTWORK")
-    setSize(tex, 20, 20)
+    setSize(tex, BADGE, BADGE)
+    -- No vertical offset: the anchor already centres it on the strip.
     tex:SetPoint(point, xOff, 0)
     tex:Hide()
     return tex
@@ -201,10 +208,12 @@ function NS.RefreshBar()
         lastPart = GREY .. "no games yet" .. R
     end
 
-    local line = string.format("%s %s|%s %s %s|%s %s",
+    -- The divider is a pipe, which is also what opens an escape sequence,
+    -- so it has to be doubled to reach the screen as itself.
+    local line = string.format("%s %s||%s %s %s||%s %s",
         rankPart, GREY, R, pointsPart, GREY, R, lastPart)
     if nextPart ~= "" then
-        line = line .. string.format(" %s|%s %s", GREY, R, nextPart)
+        line = line .. string.format(" %s||%s %s", GREY, R, nextPart)
     end
     label:SetText(line)
 end
@@ -233,9 +242,56 @@ end
 
 -- Hidden until asked for: a strip across the top of the screen is not
 -- something to impose on someone who has not asked for it.
+--------------------------------------------------------------------------
+-- How big the strip is drawn
+--------------------------------------------------------------------------
+-- Two separate questions. Width is how much of the screen it spans, and
+-- leaves the lettering alone. Scale is how large the whole thing is drawn,
+-- lettering included. Both are kept per character.
+local MIN_SCALE, MAX_SCALE = 0.5, 2.5
+local MIN_WIDTH, MAX_WIDTH = 160, 1200
+
+local function clamp(n, lo, hi)
+    if n < lo then return lo end
+    if n > hi then return hi end
+    return n
+end
+
+function NS.BarSize()
+    local db = NS.ensureDB()
+    return db.ui.barScale or 1, db.ui.barWidth or WIDTH
+end
+
+-- Each returns what it settled on, which is not always what was asked for.
+function NS.SetBarScale(n)
+    if type(n) ~= "number" then return nil end
+    n = clamp(n, MIN_SCALE, MAX_SCALE)
+    NS.ensureDB().ui.barScale = n
+    pcall(bar.SetScale, bar, n)
+    return n
+end
+
+function NS.SetBarWidth(n)
+    if type(n) ~= "number" then return nil end
+    n = clamp(math.floor(n + 0.5), MIN_WIDTH, MAX_WIDTH)
+    NS.ensureDB().ui.barWidth = n
+    setSize(bar, n, HEIGHT)
+    return n
+end
+
+function NS.ResetBarSize()
+    local db = NS.ensureDB()
+    db.ui.barScale, db.ui.barWidth = nil, nil
+    pcall(bar.SetScale, bar, 1)
+    setSize(bar, WIDTH, HEIGHT)
+end
+
 function NS.InitBar()
     local db = NS.ensureDB()
     if db.ui.barHide == nil then db.ui.barHide = true end
+    -- Size before showing, so it never appears at one size and jumps.
+    if db.ui.barScale then pcall(bar.SetScale, bar, db.ui.barScale) end
+    if db.ui.barWidth then setSize(bar, db.ui.barWidth, HEIGHT) end
     NS.SetBarShown(not db.ui.barHide)
 end
 

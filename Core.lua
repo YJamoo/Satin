@@ -1513,9 +1513,45 @@ SlashCmdList["SATINTRACKER"] = function(msg)
             end
         end
     elseif cmd == "bar" then
-        if NS.ToggleBar then
-            say(NS.ToggleBar() and "Top bar shown. Drag it where you like."
-                or "Top bar hidden. |cffffd100/satin bar|r brings it back.")
+        local what, rest = string.match(arg or "", "^(%S*)%s*(.*)$")
+        what = string.lower(what or "")
+        if what == "" then
+            if NS.ToggleBar then
+                say(NS.ToggleBar() and "Top bar shown. Drag it where you like."
+                    or "Top bar hidden. |cffffd100/satin bar|r brings it back.")
+            end
+        elseif what == "scale" then
+            local n = tonumber(rest)
+            if n and NS.SetBarScale then
+                say(string.format("Top bar scale set to %.2f.", NS.SetBarScale(n)))
+            else
+                local cur = NS.BarSize and NS.BarSize() or 1
+                say(string.format("Scale is %.2f. Set it with "
+                    .. "|cffffd100/satin bar scale 1.2|r, between 0.5 and 2.5.", cur))
+            end
+        elseif what == "width" then
+            local n = tonumber(rest)
+            if n and NS.SetBarWidth then
+                say(string.format("Top bar width set to %d.", NS.SetBarWidth(n)))
+            else
+                -- Written out rather than folded into one line: "and" keeps
+                -- only the first value, so the width would never be read.
+                local cur = 440
+                if NS.BarSize then
+                    local _, w = NS.BarSize()
+                    cur = w or cur
+                end
+                say(string.format("Width is %d. Set it with "
+                    .. "|cffffd100/satin bar width 600|r, between 160 and 1200.",
+                    cur))
+            end
+        elseif what == "reset" then
+            if NS.ResetBarSize then NS.ResetBarSize() end
+            say("Top bar back to its usual size.")
+        else
+            say("Usage: |cffffd100/satin bar|r to show or hide it, "
+                .. "|cffffd100scale|r, |cffffd100width|r or |cffffd100reset|r "
+                .. "to size it.")
         end
     elseif cmd == "minimap" then
         if NS.ToggleMinimap then
@@ -1581,6 +1617,7 @@ SlashCmdList["SATINTRACKER"] = function(msg)
         say("/satin conjure - hunt for the window that holds the rank text")
         say("/satin conjure off - stop it showing windows to themselves")
         say("/satin bar - show or hide the strip at the top of the screen")
+        say("/satin bar scale <n> / width <n> / reset - size the strip")
         say("/satin minimap - show or hide the minimap button")
         say("/satin nudge x y - move the minimap icon within its ring")
         say("/satin icon <name> - change the minimap icon")
