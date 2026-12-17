@@ -6,12 +6,15 @@ local ADDON, NS = ...
 
 local comma = NS.comma
 
-local PURPLE = "|cffe8c87a"
-local GREEN  = "|cff8fd47e"
-local GOLD   = "|cffecc06a"
-local GREY   = "|cff9b8f7a"
-local WHITE  = "|cfff2e6cc"
+-- Filled in by themeBar below, out of the same theme the panel uses.
+local PURPLE, GREEN, GOLD, GREY, WHITE
 local R      = "|r"
+
+-- The three surfaces the strip is drawn from. Written into rather than
+-- replaced, so a texture painted from one can be painted again.
+local BACK = { 0, 0, 0, 0.92 }
+local EDGE = { 0, 0, 0, 1 }
+local FILL = { 0, 0, 0, 0.38 }
 
 local WIDTH, HEIGHT = 440, 24
 
@@ -19,14 +22,43 @@ local function setSize(frame, w, h)
     if frame.SetSize then frame:SetSize(w, h) else frame:SetWidth(w) frame:SetHeight(h) end
 end
 
-local function solid(tex, r, g, b, a)
-    if tex.SetColorTexture then tex:SetColorTexture(r, g, b, a) else tex:SetTexture(r, g, b, a) end
+local painted = {}
+
+local function solid(tex, c)
+    painted[tex] = c
+    local a = c[4] or 1
+    if tex.SetColorTexture then tex:SetColorTexture(c[1], c[2], c[3], a)
+    else tex:SetTexture(c[1], c[2], c[3], a) end
 end
 
-local function edge(parent, r, g, b, a)
+-- Take a theme and paint the strip with it. Called once as this file loads
+-- and again whenever the choice changes.
+local function themeBar()
+    local key = NS.ActiveTheme and NS.ActiveTheme() or nil
+    local t = NS.ThemeByKey and NS.ThemeByKey(key) or nil
+    if type(t) ~= "table" then return end
+    PURPLE = "|cff" .. t.text.heading
+    GREEN  = "|cff" .. t.text.green
+    GOLD   = "|cff" .. t.text.gold
+    GREY   = "|cff" .. t.text.grey
+    WHITE  = "|cff" .. t.text.white
+    local p, e, a = t.surface.panel, t.surface.edge, t.accent
+    BACK[1], BACK[2], BACK[3] = p[1], p[2], p[3]
+    EDGE[1], EDGE[2], EDGE[3] = e[1], e[2], e[3]
+    FILL[1], FILL[2], FILL[3] = a[1], a[2], a[3]
+    for tex, c in pairs(painted) do
+        local al = c[4] or 1
+        if tex.SetColorTexture then tex:SetColorTexture(c[1], c[2], c[3], al)
+        else tex:SetTexture(c[1], c[2], c[3], al) end
+    end
+end
+themeBar()
+NS.ThemeBar = themeBar
+
+local function edge(parent, c)
     for i = 1, 4 do
         local t = parent:CreateTexture(nil, "BORDER")
-        solid(t, r, g, b, a)
+        solid(t, c)
         if i == 1 then
             t:SetPoint("TOPLEFT") t:SetPoint("TOPRIGHT") t:SetHeight(1)
         elseif i == 2 then
@@ -54,8 +86,8 @@ bar:Hide()
 
 local back = bar:CreateTexture(nil, "BACKGROUND")
 back:SetAllPoints(bar)
-solid(back, 0.065, 0.054, 0.042, 0.92)
-edge(bar, 0.42, 0.33, 0.18, 1)
+solid(back, BACK)
+edge(bar, EDGE)
 
 local fill = CreateFrame("StatusBar", nil, bar)
 fill:SetPoint("TOPLEFT", 1, -1)
@@ -63,7 +95,7 @@ fill:SetPoint("BOTTOMRIGHT", -1, 1)
 -- Flat and dimmed: this sits behind the text as a gauge, not in front of
 -- it as a loading bar.
 local fillTex = fill:CreateTexture(nil, "ARTWORK")
-solid(fillTex, 0.86, 0.67, 0.30, 0.38)
+solid(fillTex, FILL)
 fill:SetStatusBarTexture(fillTex)
 fill:SetMinMaxValues(0, 1)
 fill:SetValue(0)

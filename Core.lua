@@ -1545,6 +1545,26 @@ SlashCmdList["SATINTRACKER"] = function(msg)
             NS.SetMinimapIcon(path)
             say("Minimap icon set to " .. path)
         end
+    elseif cmd == "theme" then
+        local want = string.lower(arg or "")
+        if want == "" then
+            local cur = (NS.ActiveTheme and NS.ActiveTheme()) or NS.THEME_DEFAULT
+            say("Themes:")
+            for _, key in ipairs(NS.THEME_ORDER or {}) do
+                local t = NS.THEMES[key]
+                local mark = (key == cur) and "|cff8fd47e  (in use)|r" or ""
+                say(string.format("  |cffffd100%s|r - %s%s",
+                    key, t.note or t.label or key, mark))
+            end
+            say("Pick one with |cffffd100/satin theme <name>|r")
+        elseif NS.THEMES and NS.THEMES[want] then
+            if NS.ApplyTheme and NS.ApplyTheme(want) then
+                say("Theme set to " .. (NS.THEMES[want].label or want) .. ".")
+            end
+        else
+            say("No theme called |cffffd100" .. arg .. "|r. Type "
+                .. "|cffffd100/satin theme|r for the list.")
+        end
     elseif cmd == "reset" then
         if arg == "confirm" then
             db.totals, db.history, db.last, db.pending = {}, {}, nil, nil
@@ -1564,6 +1584,7 @@ SlashCmdList["SATINTRACKER"] = function(msg)
         say("/satin minimap - show or hide the minimap button")
         say("/satin nudge x y - move the minimap icon within its ring")
         say("/satin icon <name> - change the minimap icon")
+        say("/satin theme - list the themes, or set one with its name")
         say("/satin setrank <id> / sethonor <id> - set a currency by hand")
         say("/satin reset - clear per-instance totals")
     else

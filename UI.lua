@@ -5,27 +5,26 @@ local comma = NS.comma
 --------------------------------------------------------------------------
 -- Palette and small helpers that work whichever widget API this client has
 --------------------------------------------------------------------------
-local PURPLE = "|cffe8c87a"   -- headings, kept under its old name
-local GREEN  = "|cff8fd47e"
-local RED    = "|cffe08a7a"
-local GOLD   = "|cffecc06a"
-local GREY   = "|cff9b8f7a"
-local WHITE  = "|cfff2e6cc"
-local EPIC   = "|cffa335ee"
+-- The live theme. Every one of these is filled in by applyTheme below and
+-- refilled when the theme changes: the strings are upvalues, so reassigning
+-- one changes it for every closure already written against it, and the
+-- tables are never replaced, only written into, so a texture painted from
+-- one can simply be painted again.
+local PURPLE, GREEN, RED, GOLD, GREY, WHITE, EPIC
 local R      = "|r"
 
--- Surfaces, darkest first. One place to change the whole window's tone.
-local PANEL   = { 0.065, 0.054, 0.042, 0.97 }
-local TITLE   = { 0.145, 0.112, 0.064, 1 }
-local BANNER  = { 0.125, 0.098, 0.058, 1 }
-local CARD    = { 0.098, 0.080, 0.054, 1 }
-local CARD_UP = { 0.165, 0.132, 0.080, 1 }   -- the same card, under the cursor
-local EDGE    = { 0.42,  0.33,  0.18,  1 }
-local TROUGH  = { 0.105, 0.085, 0.052, 1 }
+-- Surfaces, darkest first.
+local PANEL   = { 0, 0, 0, 1 }
+local TITLE   = { 0, 0, 0, 1 }
+local BANNER  = { 0, 0, 0, 1 }
+local CARD    = { 0, 0, 0, 1 }
+local CARD_UP = { 0, 0, 0, 1 }   -- the same card, under the cursor
+local EDGE    = { 0, 0, 0, 1 }
+local TROUGH  = { 0, 0, 0, 1 }
 
-local ACCENT  = { 0.86, 0.67, 0.30 }   -- rank, and the set bar
-local ACCENT2 = { 0.62, 0.44, 0.20 }   -- the season bar
-local PURPLEB = { 0.56, 0.31, 0.78 }   -- the epic upgrades
+local ACCENT  = { 0, 0, 0 }   -- rank, and the set bar
+local ACCENT2 = { 0, 0, 0 }   -- the season bar
+local PURPLEB = { 0, 0, 0 }   -- the epic upgrades
 
 -- Geometry. The window is a fixed width; its height follows whichever page
 -- is on show, which is the point of splitting it into pages at all.
@@ -44,9 +43,16 @@ local function setSize(frame, w, h)
     if frame.SetSize then frame:SetSize(w, h) else frame:SetWidth(w) frame:SetHeight(h) end
 end
 
-local function solid(tex, c)
-    if tex.SetColorTexture then tex:SetColorTexture(c[1], c[2], c[3], c[4] or 1)
-    else tex:SetTexture(c[1], c[2], c[3], c[4] or 1) end
+-- Every texture ever painted, against the table it was painted from.
+-- Keyed by the texture, so a card repainted on every hover replaces its
+-- entry rather than adding one.
+local painted = {}
+
+local function solid(tex, c, a)
+    painted[tex] = c
+    local alpha = a or c[4] or 1
+    if tex.SetColorTexture then tex:SetColorTexture(c[1], c[2], c[3], alpha)
+    else tex:SetTexture(c[1], c[2], c[3], alpha) end
 end
 
 local function bg(parent, c, layer)
@@ -79,6 +85,80 @@ local function border(parent, c, inset)
     return e
 end
 
+-- A palette colour at a different strength. The table it hands back is
+-- remembered against the one it came from, so a theme change refills it
+-- too and every texture drawn from it comes along.
+local tints = {}
+local function tint(c, a)
+    local t = { c[1], c[2], c[3], a }
+    tints[#tints + 1] = { t, c, a }
+    return t
+end
+
+local activeTheme = nil
+
+local function fill(dst, src)
+    dst[1], dst[2], dst[3], dst[4] = src[1], src[2], src[3], src[4]
+end
+
+-- Write a theme into the live palette and paint the window again. Safe to
+-- call before anything exists: there is simply nothing to repaint yet.
+local function applyTheme(key)
+    local t = NS.ThemeByKey and NS.ThemeByKey(key)
+    if type(t) ~= "table" then return false end
+    activeTheme = key
+
+    PURPLE = "|cff" .. t.text.heading
+    GREEN  = "|cff" .. t.text.green
+    RED    = "|cff" .. t.text.red
+    GOLD   = "|cff" .. t.text.gold
+    GREY   = "|cff" .. t.text.grey
+    WHITE  = "|cff" .. t.text.white
+    EPIC   = "|cff" .. t.text.epic
+
+    fill(PANEL,   t.surface.panel)
+    fill(TITLE,   t.surface.title)
+    fill(BANNER,  t.surface.banner)
+    fill(CARD,    t.surface.card)
+    fill(CARD_UP, t.surface.cardUp)
+    fill(EDGE,    t.surface.edge)
+    fill(TROUGH,  t.surface.trough)
+    fill(ACCENT,     t.accent)
+    fill(ACCENT2,    t.accent2)
+    fill(PURPLEB,    t.accentEpic)
+
+    -- Derived shades first, since textures are painted out of them.
+    for i = 1, #tints do
+        local e = tints[i]
+        local dst, src = e[1], e[2]
+        dst[1], dst[2], dst[3] = src[1], src[2], src[3]
+    end
+    for tex, c in pairs(painted) do
+        local alpha = c[4] or 1
+        if tex.SetColorTexture then tex:SetColorTexture(c[1], c[2], c[3], alpha)
+        else tex:SetTexture(c[1], c[2], c[3], alpha) end
+    end
+    return true
+end
+
+-- Something must be in the palette before the first texture is drawn.
+applyTheme(NS.THEME_DEFAULT)
+
+NS.ApplyTheme = function(key)
+    if type(NS.THEMES) ~= "table" or not NS.THEMES[key or ""] then return false end
+    -- Written down before anything is repainted, because Refresh reads the
+    -- saved choice back and would otherwise undo this one.
+    local db = NS.ensureDB and NS.ensureDB() or nil
+    if db and db.ui then db.ui.theme = key end
+    if not applyTheme(key) then return false end
+    if NS.ThemeBar then NS.ThemeBar() end
+    if NS.Refresh then NS.Refresh() end
+    if NS.RefreshBar then NS.RefreshBar() end
+    if NS.RefreshMinimap then NS.RefreshMinimap() end
+    return true
+end
+NS.ActiveTheme = function() return activeTheme end
+
 local function text(parent, template, justify)
     local fs = parent:CreateFontString(nil, "ARTWORK", template or "GameFontHighlightSmall")
     fs:SetJustifyH(justify or "LEFT")
@@ -101,7 +181,7 @@ local function framedIcon(parent, size)
     local holder = CreateFrame("Frame", nil, parent)
     setSize(holder, size, size)
     bg(holder, { 0, 0, 0, 0.6 })
-    border(holder, { EDGE[1], EDGE[2], EDGE[3], 0.55 })
+    border(holder, tint(EDGE, 0.55))
     local tex = holder:CreateTexture(nil, "ARTWORK")
     tex:SetPoint("TOPLEFT", 1, -1)
     tex:SetPoint("BOTTOMRIGHT", -1, 1)
@@ -204,7 +284,7 @@ border(f, EDGE, 2)
 -- Corner pips, which read as the tooling on a carved frame.
 for _, corner in ipairs({ "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT" }) do
     local pip = f:CreateTexture(nil, "OVERLAY")
-    solid(pip, { ACCENT[1], ACCENT[2], ACCENT[3], 0.85 })
+    solid(pip, tint(ACCENT, 0.85))
     setSize(pip, 7, 7)
     pip:SetPoint(corner, corner:find("LEFT") and 2 or -2,
         corner:find("TOP") and -2 or 2)
@@ -218,7 +298,7 @@ setSize(title, 1, 28)
 bg(title, TITLE)
 
 local accentLine = f:CreateTexture(nil, "ARTWORK")
-solid(accentLine, { ACCENT[1], ACCENT[2], ACCENT[3], 0.8 })
+solid(accentLine, tint(ACCENT, 0.8))
 accentLine:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, 0)
 accentLine:SetPoint("TOPRIGHT", title, "BOTTOMRIGHT", 0, 0)
 accentLine:SetHeight(2)
@@ -323,13 +403,13 @@ local function progressBar(parent, yOff, height, colour, template)
     back:SetPoint("TOPRIGHT", -12, yOff)
     setSize(back, 1, height)
     bg(back, TROUGH)
-    border(back, { EDGE[1], EDGE[2], EDGE[3], 0.7 })
+    border(back, tint(EDGE, 0.7))
 
     local fill = CreateFrame("StatusBar", nil, back)
     fill:SetPoint("TOPLEFT", 1, -1)
     fill:SetPoint("BOTTOMRIGHT", -1, 1)
     local tex = fill:CreateTexture(nil, "ARTWORK")
-    solid(tex, { colour[1], colour[2], colour[3], 0.9 })
+    solid(tex, tint(colour, 0.9))
     fill:SetStatusBarTexture(tex)
     fill:SetMinMaxValues(0, 1)
     fill:SetValue(0)
@@ -384,17 +464,17 @@ local totalBar = progressBar(f, -138, 13, ACCENT2, "GameFontDisableSmall")
 -- A filled strip rather than a word over a rule: it gives each section a
 -- shoulder to sit on, which is what makes a list of figures read as a panel.
 --------------------------------------------------------------------------
-local function sectionHeader(parent, label, yOff, tint)
+local function sectionHeader(parent, label, yOff, accent)
     local banner = CreateFrame("Frame", nil, parent)
     banner:SetPoint("TOPLEFT", 10, yOff + 4)
     banner:SetPoint("TOPRIGHT", -10, yOff + 4)
     setSize(banner, 1, 20)
     bg(banner, BANNER)
-    border(banner, { EDGE[1], EDGE[2], EDGE[3], 0.5 })
+    border(banner, tint(EDGE, 0.5))
 
-    local c = tint or ACCENT
+    local c = accent or ACCENT
     local pip = banner:CreateTexture(nil, "ARTWORK")
-    solid(pip, { c[1], c[2], c[3], 0.9 })
+    solid(pip, tint(c, 0.9))
     pip:SetPoint("TOPLEFT", 1, -1)
     pip:SetPoint("BOTTOMLEFT", 1, 1)
     pip:SetWidth(3)
@@ -445,10 +525,10 @@ local function makeTab(index, label, x, width)
     setSize(b, width, 22)
     b:SetPoint("TOPLEFT", x, -160)
     local back = bg(b, CARD)
-    border(b, { EDGE[1], EDGE[2], EDGE[3], 0.4 })
+    border(b, tint(EDGE, 0.4))
 
     local underline = b:CreateTexture(nil, "OVERLAY")
-    solid(underline, { ACCENT[1], ACCENT[2], ACCENT[3], 1 })
+    solid(underline, tint(ACCENT, 1))
     underline:SetPoint("BOTTOMLEFT", 1, 1)
     underline:SetPoint("BOTTOMRIGHT", -1, 1)
     underline:SetHeight(2)
@@ -537,7 +617,7 @@ for i, bgDef in ipairs(NS.BGS) do
     card:SetPoint("TOPRIGHT", -10, y + 3)
     setSize(card, 1, 19)
     local cardBg = bg(card, CARD)
-    border(card, { EDGE[1], EDGE[2], EDGE[3], 0.3 })
+    border(card, tint(EDGE, 0.3))
     card:EnableMouse(true)
 
     local holder, iconTex = framedIcon(card, 15)
@@ -648,7 +728,7 @@ for i = 1, 3 do
     setSize(b, 62, 14)
     b:SetPoint("RIGHT", -6, 0)
     local back = bg(b, CARD)
-    border(b, { EDGE[1], EDGE[2], EDGE[3], 0.4 })
+    border(b, tint(EDGE, 0.4))
     local fs = text(b, "GameFontHighlightSmall", "CENTER")
     fs:SetAllPoints(b)
     b.back, b.label = back, fs
@@ -935,7 +1015,7 @@ for i = 1, REP_SLOTS do
     card:SetPoint("TOPRIGHT", -10, -26 - (i - 1) * 36)
     setSize(card, 1, 32)
     local cardBg = bg(card, CARD)
-    border(card, { EDGE[1], EDGE[2], EDGE[3], 0.3 })
+    border(card, tint(EDGE, 0.3))
     card:EnableMouse(true)
 
     local nameFS = text(card, "GameFontNormalSmall")
@@ -949,13 +1029,13 @@ for i = 1, REP_SLOTS do
     trough:SetPoint("BOTTOMRIGHT", -8, 5)
     setSize(trough, 1, 8)
     bg(trough, TROUGH)
-    border(trough, { EDGE[1], EDGE[2], EDGE[3], 0.5 })
+    border(trough, tint(EDGE, 0.5))
 
     local fill = CreateFrame("StatusBar", nil, trough)
     fill:SetPoint("TOPLEFT", 1, -1)
     fill:SetPoint("BOTTOMRIGHT", -1, 1)
     local ftex = fill:CreateTexture(nil, "ARTWORK")
-    solid(ftex, { ACCENT[1], ACCENT[2], ACCENT[3], 0.9 })
+    solid(ftex, tint(ACCENT, 0.9))
     fill:SetStatusBarTexture(ftex)
     fill:SetMinMaxValues(0, 1)
     fill:SetValue(0)
@@ -987,6 +1067,60 @@ end
 
 local footer = text(f, "GameFontDisableSmall")
 footer:SetPoint("BOTTOMLEFT", 14, 9)
+
+-- The themes offered as the colours they are rather than a list of words.
+-- Each swatch is painted out of its own theme's tables, never the live
+-- palette, so the row goes on showing what each choice looks like whichever
+-- one is currently on.
+local swatches = {}
+do
+    local size, gap, prev = 14, 4, nil
+    local order = NS.THEME_ORDER or {}
+    -- Laid out from the right, so the list reads left to right on screen.
+    for i = #order, 1, -1 do
+        local key = order[i]
+        local th = NS.THEMES and NS.THEMES[key]
+        if th then
+            local b = CreateFrame("Button", nil, f)
+            setSize(b, size, size)
+            if prev then b:SetPoint("RIGHT", prev, "LEFT", -gap, 0)
+            else b:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 7) end
+            prev = b
+
+            local sf = th.surface
+            bg(b,     { sf.card[1], sf.card[2], sf.card[3], 1 })
+            border(b, { sf.edge[1], sf.edge[2], sf.edge[3], 1 })
+            local pip = b:CreateTexture(nil, "ARTWORK")
+            solid(pip, { th.accent[1], th.accent[2], th.accent[3], 1 })
+            pip:SetPoint("TOPLEFT", 3, -3)
+            pip:SetPoint("BOTTOMRIGHT", -3, 3)
+
+            b.themeKey = key
+            b:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_TOPRIGHT")
+                GameTooltip:AddLine(th.label or key, 1, 1, 1)
+                if th.note then
+                    GameTooltip:AddLine(th.note, 0.6, 0.58, 0.52, true)
+                end
+                GameTooltip:Show()
+            end)
+            b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            b:SetScript("OnClick", function()
+                if NS.ApplyTheme then NS.ApplyTheme(key) end
+            end)
+            swatches[#swatches + 1] = b
+        end
+    end
+end
+
+-- The one in use stands forward and the rest sit back, which is enough to
+-- read at this size without a second border to mark it.
+local function refreshSwatches()
+    local cur = (NS.ActiveTheme and NS.ActiveTheme()) or NS.THEME_DEFAULT
+    for _, b in ipairs(swatches) do
+        b:SetAlpha(b.themeKey == cur and 1 or 0.4)
+    end
+end
 
 --------------------------------------------------------------------------
 -- Page refreshes.  Only the page on show is filled in: the other two are
@@ -1099,12 +1233,32 @@ local function refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
             holder:Hide()
         end
     end
-    local spent = NS.SET_HONOR - honorLeft
-    setBar(setProgress, spent, NS.SET_HONOR,
-        GREY .. ownedCount .. " of 8 pieces" .. R,
-        WHITE .. math.floor((spent / NS.SET_HONOR) * 100 + 0.5) .. "%" .. R)
-    setLine:SetText(string.format("%s%s%s honor spent      %s%s%s still to go",
-        GREEN, comma(spent), R, GOLD, comma(honorLeft), R))
+    -- A finished set leaves the bar with nothing left to measure, so it
+    -- takes up what is being saved for next: the eight seals that carry the
+    -- set from rank 8 to rank 13. The shape of the line does not change,
+    -- only what it counts.
+    if ownedCount >= 8 then
+        local bought, sealSpent = 0, 0
+        for _, s in ipairs(NS.SEALS) do
+            if upgraded[s.slotId] then
+                bought = bought + 1
+                sealSpent = sealSpent + s.honor
+            end
+        end
+        setBar(setProgress, sealSpent, NS.SEAL_HONOR,
+            GREY .. bought .. " of 8 seals" .. R,
+            WHITE .. math.floor((sealSpent / NS.SEAL_HONOR) * 100 + 0.5) .. "%" .. R)
+        setLine:SetText(string.format("%s%s%s honor spent      %s%s%s still to go",
+            GREEN, comma(sealSpent), R,
+            GOLD, comma(NS.SEAL_HONOR - sealSpent), R))
+    else
+        local spent = NS.SET_HONOR - honorLeft
+        setBar(setProgress, spent, NS.SET_HONOR,
+            GREY .. ownedCount .. " of 8 pieces" .. R,
+            WHITE .. math.floor((spent / NS.SET_HONOR) * 100 + 0.5) .. "%" .. R)
+        setLine:SetText(string.format("%s%s%s honor spent      %s%s%s still to go",
+            GREEN, comma(spent), R, GOLD, comma(honorLeft), R))
+    end
 
     for _, p in ipairs(NS.SET) do
         local cell = pieceCells[p.key]
@@ -1211,6 +1365,11 @@ local function refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
     end
 end
 
+-- Made once rather than per refresh: a tint is remembered so a theme
+-- change can refill it, and one made inside a refresh would be remembered
+-- again on every pass through.
+local ACCENT_SOFT = tint(ACCENT, 0.9)
+
 local function refreshRep()
     local list, header = nil, nil
     if NS.GetForces then list, header = NS.GetForces() end
@@ -1237,7 +1396,7 @@ local function refreshRep()
             if c then
                 solid(row.tex, { c.r, c.g, c.b, 0.9 })
             else
-                solid(row.tex, { ACCENT[1], ACCENT[2], ACCENT[3], 0.9 })
+                solid(row.tex, ACCENT_SOFT)
             end
 
             row.name:SetText(WHITE .. (fac.name or "?") .. R)
@@ -1409,6 +1568,16 @@ local function refreshHistory()
 end
 
 function NS.Refresh()
+    -- The saved choice cannot be read while this file is loading, so the
+    -- default goes in then and the character's own theme takes over here.
+    local sdb = NS.ensureDB and NS.ensureDB() or nil
+    local want = (sdb and sdb.ui and sdb.ui.theme) or NS.THEME_DEFAULT
+    if want ~= activeTheme then
+        applyTheme(want)
+        if NS.ThemeBar then NS.ThemeBar() end
+    end
+    refreshSwatches()
+
     -- Events fire whether or not the window is up, and in a battleground they
     -- fire constantly. None of the work below is worth doing for a panel
     -- nobody is looking at; Toggle refreshes on the way open.

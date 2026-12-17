@@ -159,6 +159,129 @@ end
 -- Something must be in place before the saved choice is read back at login.
 NS.ApplySet((NS.SetsForPlayer() or {})[1])
 
+--------------------------------------------------------------------------
+-- Themes
+--------------------------------------------------------------------------
+-- A theme is the whole window's tone in one table: the colours text is
+-- written in, the surfaces it sits on, and the two or three accents the
+-- bars and underlines are drawn with. Text colours are bare hex, so the
+-- panel can prefix its own escape; surfaces carry their own alpha.
+--
+-- The panel holds one live copy of each of these and repaints into it, so
+-- a theme can change without the window being built again.
+
+NS.THEMES = {
+    satin = {
+        label = "Satin",
+        note  = "The warm gold the addon was drawn in",
+        text = { heading = "e8c87a", green = "8fd47e", red = "e08a7a",
+                 gold = "ecc06a", grey = "9b8f7a", white = "f2e6cc",
+                 epic = "a335ee" },
+        surface = {
+            panel  = { 0.065, 0.054, 0.042, 0.97 },
+            title  = { 0.145, 0.112, 0.064, 1 },
+            banner = { 0.125, 0.098, 0.058, 1 },
+            card   = { 0.098, 0.080, 0.054, 1 },
+            cardUp = { 0.165, 0.132, 0.080, 1 },
+            edge   = { 0.42,  0.33,  0.18,  1 },
+            trough = { 0.105, 0.085, 0.052, 1 },
+        },
+        accent     = { 0.86, 0.67, 0.30 },
+        accent2    = { 0.62, 0.44, 0.20 },
+        accentEpic = { 0.56, 0.31, 0.78 },
+    },
+
+    royal = {
+        label = "Royal",
+        note  = "Purple and gold, after the addon's own seal",
+        text = { heading = "f0d089", green = "9adc8a", red = "e89a8a",
+                 gold = "f2c96a", grey = "a396b5", white = "efe6f7",
+                 epic = "c88ff0" },
+        surface = {
+            panel  = { 0.075, 0.052, 0.105, 0.97 },
+            title  = { 0.145, 0.095, 0.200, 1 },
+            banner = { 0.125, 0.082, 0.175, 1 },
+            card   = { 0.102, 0.070, 0.145, 1 },
+            cardUp = { 0.165, 0.115, 0.235, 1 },
+            edge   = { 0.52,  0.36,  0.72,  1 },
+            trough = { 0.098, 0.068, 0.140, 1 },
+        },
+        accent     = { 0.88, 0.72, 0.34 },
+        accent2    = { 0.56, 0.36, 0.74 },
+        accentEpic = { 0.72, 0.45, 0.92 },
+    },
+
+    dark = {
+        label = "Dark",
+        note  = "Near black, with the colour kept for what matters",
+        text = { heading = "d8d2c8", green = "86c878", red = "d4837a",
+                 gold = "d9bb72", grey = "8a8580", white = "ece8e2",
+                 epic = "a98fe0" },
+        surface = {
+            panel  = { 0.040, 0.040, 0.042, 0.97 },
+            title  = { 0.085, 0.085, 0.090, 1 },
+            banner = { 0.072, 0.072, 0.076, 1 },
+            card   = { 0.060, 0.060, 0.064, 1 },
+            cardUp = { 0.110, 0.110, 0.116, 1 },
+            edge   = { 0.30,  0.30,  0.32,  1 },
+            trough = { 0.055, 0.055, 0.058, 1 },
+        },
+        accent     = { 0.72, 0.70, 0.66 },
+        accent2    = { 0.45, 0.44, 0.42 },
+        accentEpic = { 0.60, 0.42, 0.80 },
+    },
+
+    classic = {
+        label = "Classic",
+        note  = "The old blue frame, in the game's own item colours",
+        text = { heading = "ffd100", green = "1eff00", red = "ff2020",
+                 gold = "ffd100", grey = "9d9d9d", white = "ffffff",
+                 epic = "a335ee" },
+        surface = {
+            panel  = { 0.030, 0.030, 0.060, 0.95 },
+            title  = { 0.060, 0.060, 0.130, 1 },
+            banner = { 0.050, 0.050, 0.110, 1 },
+            card   = { 0.040, 0.040, 0.090, 1 },
+            cardUp = { 0.090, 0.090, 0.180, 1 },
+            edge   = { 0.45,  0.38,  0.22,  1 },
+            trough = { 0.040, 0.040, 0.080, 1 },
+        },
+        accent     = { 0.85, 0.70, 0.20 },
+        accent2    = { 0.30, 0.30, 0.55 },
+        accentEpic = { 0.64, 0.21, 0.93 },
+    },
+
+    modern = {
+        label = "Modern",
+        note  = "Flat slate, with a cooler accent",
+        text = { heading = "7fd3e8", green = "6fd49a", red = "e4707f",
+                 gold = "e8c06a", grey = "7e8893", white = "eef2f5",
+                 epic = "b07fe8" },
+        surface = {
+            panel  = { 0.085, 0.095, 0.110, 0.96 },
+            title  = { 0.130, 0.145, 0.165, 1 },
+            banner = { 0.115, 0.128, 0.148, 1 },
+            card   = { 0.102, 0.114, 0.132, 1 },
+            cardUp = { 0.155, 0.172, 0.198, 1 },
+            edge   = { 0.28,  0.33,  0.40,  1 },
+            trough = { 0.095, 0.106, 0.122, 1 },
+        },
+        accent     = { 0.42, 0.72, 0.88 },
+        accent2    = { 0.28, 0.42, 0.55 },
+        accentEpic = { 0.66, 0.46, 0.88 },
+    },
+}
+
+-- The order they are offered in, which is not the order a hash table
+-- would hand them back.
+NS.THEME_ORDER = { "satin", "royal", "dark", "classic", "modern" }
+
+NS.THEME_DEFAULT = "satin"
+
+function NS.ThemeByKey(key)
+    return NS.THEMES[key or ""] or NS.THEMES[NS.THEME_DEFAULT]
+end
+
 -- The word every upgraded piece carries in its own name, which is how one
 -- worn in a slot is told apart from anything else that could fill it. The
 -- panel already prints it over the grid.

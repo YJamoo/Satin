@@ -1,5 +1,18 @@
 # Satin Tracker
 
+## 1.2.0
+
+Five themes to draw the window in. Satin is the warm gold it has always
+worn; beside it are Royal in purple and gold after the addon's own seal, a
+near-black Dark, a Classic in the game's own item colours, and a flat
+Modern. Choose one from the row of swatches in the lower corner of the
+panel or with /satin theme, and the choice is kept per character. The strip
+at the top of the screen follows whichever is on.
+
+Once all eight pieces are bought, the honor bar stops reporting a finished
+set and takes up the seals instead, counting toward the 16,650 honor that
+carries the set from rank 8 to rank 13.
+
 ## 1.1.4
 
 A slot already wearing its epic upgrade counts as earned. The upgrade is a
