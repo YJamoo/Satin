@@ -1867,7 +1867,7 @@ local function refreshHistory()
     end
 end
 
-function NS.Refresh()
+local function refreshAll()
     -- The saved choice cannot be read while this file is loading, so the
     -- default goes in then and the character's own theme takes over here.
     local sdb = NS.ensureDB and NS.ensureDB() or nil
@@ -2024,8 +2024,32 @@ function NS.Refresh()
         refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
             marks, markArt, pieceArt, upgraded)
     end
+end
 
-    if NS.RefreshBar then NS.RefreshBar() end
+-- The strip used to be drawn by the last line of the pass above, which put
+-- it behind everything else that pass does. Anything that went wrong part
+-- way through therefore left the strip showing the previous match's figures
+-- while the panel over it had already been redrawn with the new ones --
+-- which is exactly how it looked from outside. The pass is now guarded: the
+-- strip is drawn either way, and the fault is said once instead of on every
+-- event that arrives behind it.
+local lastRefreshError = nil
+
+function NS.Refresh()
+    local ok, err = pcall(refreshAll)
+    if NS.RefreshBar then pcall(NS.RefreshBar) end
+    if ok then
+        lastRefreshError = nil
+        return
+    end
+    if err and err ~= lastRefreshError then
+        lastRefreshError = err
+        if NS.say then
+            NS.say("|cffea7183Panel refresh failed:|r " .. tostring(err))
+            NS.say("  The strip is still being kept up to date. "
+                .. "Please pass that line on.")
+        end
+    end
 end
 
 selectTab = function(index)

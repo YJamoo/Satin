@@ -682,6 +682,13 @@ local function readRankTotal()
     ensureRankStrings()
     local a, b = fsPair(totalFS)
     if a then
+        -- A window left closed since the last match still shows the figure
+        -- from before it. This total only ever climbs, so a reading below
+        -- what was carried forward is simply out of date.
+        local r = db.rank
+        if r and r.carried and r.total and a < r.total then
+            return r.total, r.totalMax or b
+        end
         cacheRank(nil, nil, a, b, nil)
         return a, b
     end
@@ -706,7 +713,25 @@ local function readRankFull()
     local a, b = fsPair(rankFS)
     local lvl = fsLevel()
     if a then
+        local r = db.rank
+        -- The same staleness as above. Points do not fall inside a week, so
+        -- a window showing less than what was carried forward has not been
+        -- opened since the match that earned it.
+        --
+        -- They do legitimately fall when the standing is recalculated, and
+        -- that is not always visible as a change of rank: a bar can go from
+        -- 1,430 / 1,950 to 1,075 / 2,350 and still call itself rank 8, the
+        -- target having moved underneath it. So a bar of a different length
+        -- counts as a recalculation just as a different rank does, and in
+        -- both cases the window is believed over anything carried.
+        if r and r.carried and r.pts and a < r.pts
+           and ((not lvl) or (not r.level) or lvl == r.level)
+           and ((not b) or (not r.max) or b == r.max) then
+            return r.pts, r.max or b, r.level or lvl
+        end
         cacheRank(a, b, nil, nil, lvl)
+        -- The window has caught up, so there is nothing left to carry.
+        if r then r.carried = nil end
         return a, b, lvl or (db.rank and db.rank.level)
     end
     -- Nothing on screen: show the last reading rather than a blank, flagged
@@ -721,6 +746,12 @@ end
 -- button being right clicked, a slash command - so it may hunt. Nothing that
 -- runs off an event calls it.
 function NS.ReadRankNow()
+    -- A deliberate read, so whatever the window says is the truth of it and
+    -- any figure carried forward from chat stands aside. This is also the
+    -- way out if chat ever over-reported: the readers prefer a carried
+    -- figure to a smaller one, and without this they would go on doing so.
+    local fdb = ensureDB()
+    if fdb.rank then fdb.rank.carried = nil end
     ensureRankStrings(true)
     findLevelStrings(true)
     readRankTotal()
@@ -1148,6 +1179,15 @@ local function finishSession()
     local rankNow, maxNow, levelNow, staleRank = readRankFull()
     local liveRank = (rankNow and not staleRank) and rankNow or nil
     local totalNow = readRankTotal()
+
+    -- A figure carried forward from a previous match reads as current, and
+    -- for display it is. It is not a reading though, and both ends of the
+    -- subtractions below would be the same carried number, which would score
+    -- this match as a zero. Chat is checked before either of them and is
+    -- unaffected; these two simply stand down.
+    if db.rank and db.rank.carried then
+        liveRank, totalNow = nil, nil
+    end
     local honorNow = readHonor() or 0
 
     local bg  = NS.BG_BY_ZONE[p.zone]
@@ -1176,6 +1216,45 @@ local function finishSession()
     end
     db.lastHow = how
     local dHonor = math.max(0, honorNow - (p.honor or 0))
+
+    -- The figures on screen are read out of the PvP window, and that window
+    -- does not keep itself up to date while it is closed. Without this the
+    -- panel and the strip go on showing the reading from before the match
+    -- until it is next opened, even though chat has already said what the
+    -- match gave. So the remembered reading is carried forward by that much
+    -- instead of waiting to be taken again.
+    if dRank and dRank > 0 then
+        local r = db.rank
+        if r then
+            -- The baseline the match was measured from, where there was a
+            -- live one: every way of working out the gain above starts from
+            -- it, so adding the gain back lands exactly where a fresh
+            -- reading would. Otherwise carry the last remembered figure.
+            local base = p.rank or r.pts
+            if base then
+                local pts = base + dRank
+                -- The next rank's own bar is not something chat has said, so
+                -- a gain that runs past the top of this one is held at full
+                -- until the window is opened and read properly.
+                if r.max and r.max > 0 and pts > r.max then pts = r.max end
+                r.pts = pts
+            end
+            local baseTotal = p.total or r.total
+            if baseTotal then
+                local tot = baseTotal + dRank
+                if r.totalMax and r.totalMax > 0 and tot > r.totalMax then
+                    tot = r.totalMax
+                end
+                r.total = tot
+            end
+            -- Carried forward from a source the addon already trusts above
+            -- every other, so it is as current as a reading taken now.
+            r.when = time()
+            -- Flagged, because the window itself still shows the older
+            -- figure and the readers would otherwise take it back.
+            r.carried = true
+        end
+    end
 
     local t = db.totals[key] or { runs = 0, rank = 0, honor = 0, name = p.zone }
     t.runs  = t.runs  + 1
@@ -1420,6 +1499,24 @@ local function reportRank()
     else
         say("  Total Rank Progress: |cffea7183not found|r")
     end
+    -- What is remembered, and whether it was carried forward from chat
+    -- rather than read. The last line is the one that matters when the
+    -- panel and the strip disagree: it is what both of them are handed.
+    local r = db.rank
+    if r then
+        say(string.format("  Remembered: %s / %s, rank %s",
+            comma(r.pts or 0), comma(r.max or 0), tostring(r.level or "?")))
+        say(string.format("  Remembered total: %s / %s",
+            comma(r.total or 0), comma(r.totalMax or 0)))
+        say("  Carried from chat: "
+            .. (r.carried and "|cff55d6a0yes|r" or "no"))
+    else
+        say("  Nothing remembered yet.")
+    end
+    local given, givenMax, givenLvl = readRankFull()
+    say(string.format("  Handed to the panel and strip: |cff55d6a0%s / %s|r, rank %s",
+        comma(given or 0), comma(givenMax or 0), tostring(givenLvl or "?")))
+
     -- Only when something is missing: on a good read the 124-frame dump is
     -- noise that scrolls the useful lines away.
     if not rp or not tp then

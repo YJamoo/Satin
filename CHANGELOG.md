@@ -15,6 +15,11 @@ chat line.
 Turning off the total rank progress bar closes the space it leaves rather
 than holding it open, lifting the pages beneath.
 
+The rank figures move the moment a battleground ends, taking the gain that
+chat reports rather than waiting for the PvP window to be opened. A reading
+from the window still overrules a carried figure, including where a standing
+has been recalculated and the bar has changed length at the same rank.
+
 Two repairs to the strip: the dividers between its figures are drawn as
 dividers rather than printed as the characters meant to make them, and the
 rank insignia take their size from the strip, so they sit clear of its
