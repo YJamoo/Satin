@@ -159,6 +159,11 @@ end
 -- Something must be in place before the saved choice is read back at login.
 NS.ApplySet((NS.SetsForPlayer() or {})[1])
 
+-- The word every upgraded piece carries in its own name, which is how one
+-- worn in a slot is told apart from anything else that could fill it. The
+-- panel already prints it over the grid.
+NS.TIER_WORD = "Premier"
+
 -- The epic upgrades, bought with honor alone and gated behind a PvP rank.
 -- Ordered by the rank they ask for, which is the order they become reachable.
 -- rankName is the Horde title; rankFull is the vendor's own wording.

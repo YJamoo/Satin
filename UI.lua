@@ -831,6 +831,10 @@ for i, p in ipairs(NS.SET) do
         if self.owned then
             GameTooltip:AddLine("Owned, but not worn right now", 0.56, 0.83, 0.49)
         end
+        if self.upgraded then
+            GameTooltip:AddLine("Wearing the epic upgrade of this piece",
+                0.64, 0.21, 0.93)
+        end
         if p.id then
             GameTooltip:AddLine("Ctrl-click to try it on", 0.6, 0.58, 0.52)
         end
@@ -889,7 +893,10 @@ for i, s in ipairs(NS.SEALS) do
         GameTooltip:AddDoubleLine("Requires", "Rank " .. s.rank,
             0.88, 0.80, 0.60, 1, 1, 1)
         GameTooltip:AddLine(s.rankFull, 0.6, 0.58, 0.52)
-        if self.held and self.held > 0 then
+        if self.purchased then
+            GameTooltip:AddLine("Bought already, and spent on your "
+                .. string.lower(s.slot), 0.56, 0.83, 0.49)
+        elseif self.held and self.held > 0 then
             GameTooltip:AddLine("You are carrying "
                 .. (self.held == 1 and "one" or self.held), 0.56, 0.83, 0.49)
         elseif self.locked then
@@ -1060,8 +1067,9 @@ local function refreshTracker(db, markArt, marks, need)
 end
 
 local function refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
-                          marks, markArt, pieceArt)
+                          marks, markArt, pieceArt, upgraded)
     marks, markArt, pieceArt = marks or {}, markArt or {}, pieceArt or {}
+    upgraded = upgraded or {}
 
     -- Which set is on show, and what the client calls each of its pieces.
     refreshSetChrome()
@@ -1102,6 +1110,7 @@ local function refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
         local cell = pieceCells[p.key]
         local isOwned = owned[p.key] and true or false
         cell.button.owned = isOwned
+        cell.button.upgraded = upgraded[p.slotId] and true or false
         cell.label:SetText((isOwned and GREEN or GREY) .. p.label .. R)
 
         -- The piece as it really looks: worn first, then a copy in a bag,
@@ -1142,10 +1151,12 @@ local function refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
         local locked = (not rankLevel) or rankLevel < s.rank
         local afford = honor and honor >= s.honor
 
+        local bought = upgraded[s.slotId] and true or false
         cell.button.held = have
         cell.button.locked = locked
         cell.button.afford = afford
-        if not locked then
+        cell.button.purchased = bought
+        if not locked and not bought then
             reachable = reachable + 1
             reachCost = reachCost + s.honor
         end
@@ -1153,9 +1164,24 @@ local function refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
         local art = sealArt[s.key]
             or (NS.ItemIcon and NS.ItemIcon(s.id))
             or vend.seal[s.key]
-        paint(cell.icon, art, have ~= nil)
+        -- A seal already spent is as earned as one still in the bag, so
+        -- its picture gets the same colour as one you are carrying.
+        paint(cell.icon, art, (have ~= nil) or bought)
+        -- Room for a price, which is all the column usually holds.
+        cell.cost:SetWidth(48)
 
-        if have then
+        if bought then
+            -- The seal was bought and spent: the slot is already wearing
+            -- what it paid for, so there is nothing here left to sell.
+            cell.label:SetText(EPIC .. s.slot .. R)
+            -- A word rather than a figure, and a longer one than the
+            -- column was cut for. The slot names beside it are short and
+            -- sit left, so there is quiet space to borrow.
+            cell.cost:SetWidth(72)
+            cell.cost:SetText(GREEN .. "Purchased" .. R)
+            cell.costHolder:Hide()
+            valueEdge(cell, false)
+        elseif have then
             cell.label:SetText(EPIC .. s.slot .. R)
             cell.cost:SetText(GREEN .. "held" .. R)
             cell.costHolder:Hide()
@@ -1502,7 +1528,7 @@ function NS.Refresh()
     end
 
     -- Both remaining pages want to know what is owned and what is held.
-    local owned, ownedCount, pieceArt = NS.GetOwned()
+    local owned, ownedCount, pieceArt, upgraded = NS.GetOwned()
     local marks, markNames, markArt = NS.GetMarks()
     markArt = markArt or {}
     local need = {}
@@ -1519,7 +1545,7 @@ function NS.Refresh()
         refreshTracker(db, markArt, marks, need)
     else
         refreshSet(owned, ownedCount, honorLeft, honor, rankLevel,
-            marks, markArt, pieceArt)
+            marks, markArt, pieceArt, upgraded)
     end
 
     if NS.RefreshBar then NS.RefreshBar() end

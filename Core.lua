@@ -841,19 +841,61 @@ function NS.GetMarks()
     return counts, names, art
 end
 
+-- Spending a seal does not change the piece: it replaces it. The slot that
+-- held a Satin Waist comes back holding a Premier Legionnaire's Satin Cinch,
+-- a different item with a different id, and nothing in the client links the
+-- two. So the worn item is judged on what it says about itself: the tier
+-- word the panel prints over the grid, the name of the set on show, and a
+-- quality the blue piece never reaches.
+local function wornUpgrade(slotId)
+    if type(slotId) ~= "number" then return false end
+    local set = NS.CURRENT_SET
+    local setWord = set and set.name
+    if type(setWord) ~= "string" or setWord == "" then return false end
+    local ok, name, quality = pcall(function()
+        local link = _G.GetInventoryItemLink
+            and GetInventoryItemLink("player", slotId) or nil
+        if not link then return nil, nil end
+        if _G.C_Item and C_Item.GetItemInfo then
+            local n, _, q = C_Item.GetItemInfo(link)
+            return n, q
+        end
+        if _G.GetItemInfo then
+            local n, _, q = GetItemInfo(link)
+            return n, q
+        end
+        return nil, nil
+    end)
+    if not ok or type(name) ~= "string" then return false end
+    -- Epic is 4. The blue the seal replaces cannot reach it, so quality
+    -- alone rules out the piece this is meant to supersede.
+    if type(quality) ~= "number" or quality < 4 then return false end
+    local lower = string.lower(name)
+    local tier = string.lower(NS.TIER_WORD or "Premier")
+    return (lower:find(tier, 1, true) ~= nil)
+       and (lower:find(string.lower(setWord), 1, true) ~= nil)
+end
+NS.WornUpgrade = wornUpgrade
+
 function NS.GetOwned()
     local _, _, haveId, iconsById = collectInventory()
-    local owned, count, art = {}, 0, {}
+    local owned, count, art, upgraded = {}, 0, {}, {}
     for _, p in ipairs(NS.SET) do
-        if p.id and haveId[p.id] then
+        -- Keyed by slot rather than by the piece's own key, because the
+        -- seals name the same slots differently: a belt and a waist.
+        local up = wornUpgrade(p.slotId)
+        if up then upgraded[p.slotId] = true end
+        -- A slot already wearing the epic has nothing left to buy, even
+        -- though the blue it was made from is nowhere in the bags.
+        if (p.id and haveId[p.id]) or up then
             owned[p.key] = true
             count = count + 1
             -- The piece's own picture, for one sitting in a bag rather than
             -- worn, where the character sheet has nothing to offer.
-            if iconsById[p.id] then art[p.key] = iconsById[p.id] end
+            if p.id and iconsById[p.id] then art[p.key] = iconsById[p.id] end
         end
     end
-    return owned, count, art
+    return owned, count, art, upgraded
 end
 
 --------------------------------------------------------------------------
@@ -984,12 +1026,15 @@ NS.ScanMerchant = scanMerchant
 -- How many of each epic upgrade seal are sitting in the bags, with the icon
 -- the bag is drawing for it.
 function NS.GetSeals()
-    local have, icons = collectInventory()
+    local have, icons, haveId, iconsById = collectInventory()
     local held, art = {}, {}
     for _, s in ipairs(NS.SEALS or {}) do
-        if have[s.name] then
-            held[s.key] = have[s.name]
-            art[s.key] = icons[s.name]
+        -- By id first: the bags can answer that before the client has been
+        -- told what any of it is called. The name is the older way in.
+        local n = (s.id and haveId[s.id]) or have[s.name]
+        if n then
+            held[s.key] = n
+            art[s.key] = (s.id and iconsById[s.id]) or icons[s.name]
         end
     end
     return held, art
